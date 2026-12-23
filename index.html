@@ -236,7 +236,7 @@ async function think() {
     const res = await fetch(el("url").value.trim().replace(/\/(chat)?$/, "") + "/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-password": el("pass").value },
-      body: JSON.stringify({ messages: [{ role: "system", content: rules }, { role: "user", content: state }] }),
+      body: JSON.stringify({ fast: true, messages: [{ role: "system", content: rules }, { role: "user", content: state }] }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error);
@@ -244,7 +244,7 @@ async function think() {
     const answer = JSON.parse(found[0]);
     if (ai) {
       say(answer.say || "...");
-      el("ai").textContent = data.provider;
+      el("ai").textContent = data.provider + (data.ms ? " " + (data.ms / 1000).toFixed(1) + "s" : "");
       const list = Array.isArray(answer.commands) ? answer.commands : [answer.command];
       if (!heard) queue.push(...list.map(x => String(x).toLowerCase().trim()).filter(x => known.includes(x)).slice(0, 4));
     }
