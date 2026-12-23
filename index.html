@@ -214,7 +214,7 @@ async function ask(prompt_) {
   try {
     const r = await fetch(url, { method: "POST", signal: stop.signal,
       headers: { "Content-Type": "application/json", "x-password": $("password").value.trim() },
-      body: JSON.stringify({ messages: [{ role: "user", content: prompt_ }] }) }).catch(e => { throw new Error("cannot reach the server"); });
+      body: JSON.stringify({ messages: [{ role: "user", content: prompt_ }] }) }).catch(e => { throw new Error(stop.signal.aborted ? "server took too long" : "cannot reach " + url); });
     if (r.status === 401) throw new Error("wrong password");
     if (r.status === 404) throw new Error("wrong link");
     const d = await r.json();
@@ -227,6 +227,7 @@ async function ask(prompt_) {
 async function brain(team, prompt_, check) {
   for (;;) {
     await ready();
+    team.status = "asking the server…"; board();
     try {
       const { list, by } = await ask(prompt_), good = list.filter(check);
       if (!good.length) throw new Error("unclear answer");
