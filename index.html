@@ -66,7 +66,7 @@ const taskBox = document.getElementById("tasks"), grabBtn = document.getElementB
 function showTasks() {
   taskBox.textContent = names.map((n, i) => (done[i] ? "✅ " : "⬜ ") + n).join("\n") + (done.every(Boolean) ? "\nAll tasks done!" : "");
 }
-function finish(i) { if (!done[i]) { done[i] = true; showTasks(); } }
+function finish(i) { if (!done[i]) { done[i] = true; showTasks(); note("task complete: " + names[i]); } }
 function grab() {
   if (ball.held) {
     ball.held = false;
@@ -76,13 +76,15 @@ function grab() {
   } else if (p.z === 0 && Math.hypot(p.x - ball.x, p.y - ball.y) < 45) ball.held = true;
   grabBtn.textContent = ball.held ? "Drop" : "Pick up";
 }
-grabBtn.onpointerdown = grab;
-addEventListener("keydown", e => { if (e.code === "KeyE" && !e.repeat && e.target.id !== "cmd") grab(); });
+function myGrab() { const was = ball.held; grab(); if (ball.held !== was) note("player made you " + (was ? "drop" : "pick up")); }
+function myJump() { if (p.z === 0) { jump(); note("player made you jump"); } }
+grabBtn.onpointerdown = myGrab;
+addEventListener("keydown", e => { if (e.code === "KeyE" && !e.repeat && e.target.id !== "cmd") myGrab(); });
 showTasks();
 function jump() { if (p.z === 0) p.vz = 330; }
-addEventListener("keydown", e => { if (e.target.id === "cmd") return; keys[e.code] = true; if (e.code === "Space") { e.preventDefault(); jump(); } });
+addEventListener("keydown", e => { if (e.target.id === "cmd") return; keys[e.code] = true; if (e.code === "Space") { e.preventDefault(); if (!e.repeat) myJump(); } });
 addEventListener("keyup", e => keys[e.code] = false);
-document.getElementById("jump").onpointerdown = jump;
+document.getElementById("jump").onpointerdown = myJump;
 const runBtn = document.getElementById("run");
 runBtn.onpointerdown = () => { input.run = !input.run; runBtn.classList.toggle("on", input.run); };
 
@@ -108,7 +110,7 @@ function blocked(x, y) {
 function update(dt) {
   input.x = stick ? stick.dx / 55 : ((keys.KeyD || keys.ArrowRight) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft) ? 1 : 0);
   input.y = stick ? stick.dy / 55 : ((keys.KeyS || keys.ArrowDown) ? 1 : 0) - ((keys.KeyW || keys.ArrowUp) ? 1 : 0);
-  if (input.x || input.y) { queue = []; job = null; } // you take over
+  if (input.x || input.y) { if (job) note(job.text + ": stopped, player took over"); queue = []; job = null; } // you take over
   else autopilot(dt);
   const l = Math.hypot(input.x, input.y);
   p.moving = l > .15;
@@ -144,8 +146,9 @@ function checkTasks() {
 // ---------- commands ----------
 let queue = [], job = null;
 const memory = []; // last 20 actions only
-function remember(text, ok) {
-  memory.push(text + (ok ? ": done" : ": failed"));
+function remember(text, ok) { if (!ok) queue = []; note(text + (ok ? ": done" : ": failed")); }
+function note(line) {
+  memory.push(line);
   if (memory.length > 20) memory.shift();
   document.getElementById("mem").textContent = memory.slice(-4).join("\n");
 }
@@ -221,8 +224,8 @@ async function think() {
   if (calls >= 60) { setAI(false); return say("I need a rest (60 requests used)"); }
   busy = true; calls++;
   const message = heard; heard = "";
-  const rules = 'You are a small character in a 2D game. Reply ONLY with JSON: {"say":"under 8 words","command":"one command"}. Commands: ' + known.join(", ") +
-    '. Tasks: ball in basket = go ball, pick up, go basket, drop. Flag = run flag. Log = jump log. Pick only the NEXT command.';
+  const rules = 'You are a small character in a 2D game. Reply ONLY with JSON: {"say":"under 8 words","commands":["command", "command"]}. Commands: ' + known.join(", ") +
+    '. Tasks: ball in basket = go ball, pick up, go basket, drop. Flag = run flag. Log = jump log. Give up to 4 commands in order.';
   const state = "Tasks left: " + (names.filter((n, i) => !done[i]).join("; ") || "none") +
     "\nHolding ball: " + (ball.held ? "yes" : "no") +
     "\nNear ball: " + (Math.hypot(p.x - ball.x, p.y - ball.y) < 45 ? "yes" : "no") +
@@ -242,20 +245,20 @@ async function think() {
     if (ai) {
       say(answer.say || "...");
       el("ai").textContent = data.provider;
-      const command = String(answer.command).toLowerCase().trim();
-      if (known.includes(command)) queue.push(command);
+      const list = Array.isArray(answer.commands) ? answer.commands : [answer.command];
+      if (!heard) queue.push(...list.map(x => String(x).toLowerCase().trim()).filter(x => known.includes(x)).slice(0, 4));
     }
   } catch (e) {
     if (e instanceof TypeError || e instanceof SyntaxError) say("Bad reply, trying again");
     else { setAI(false); say(e.message || "AI error", 8); }
   }
-  busy = false; nextAsk = performance.now() + 4000;
+  busy = false; nextAsk = heard ? 0 : performance.now() + 1000;
 }
 setInterval(think, 500);
 function send() {
   const box = document.getElementById("cmd");
   const parts = box.value.toLowerCase().split(",").map(t => t.trim()).filter(Boolean);
-  if (ai && !parts.every(t => known.includes(t))) { heard = box.value.slice(0, 100); nextAsk = 0; }
+  if (ai && !parts.every(t => known.includes(t))) { heard = box.value.slice(0, 100); nextAsk = 0; queue = []; job = null; note("player said: " + heard.slice(0, 40)); }
   else queue.push(...parts);
   box.value = ""; box.blur();
 }
