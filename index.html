@@ -266,15 +266,16 @@ function score(result) {
   board(); react(`${type} bowled, batter played ${m.call.shot} after expecting ${m.call.guess}, result: ${out ? result : runs + " runs"}. Details: ${m.last}`).then(() => setTimeout(nextBall, 3500));
 }
 // second call: both players are told what happened and say how they feel
-let talk = null;
+let talk = null, said = [];
 async function react(what) {
   if (!ai) return;
   try {
     const { list } = await Promise.race([
-      ask(`A cricket ball just finished: ${what} Reply with only a JSON array of 2 strings: what the batter feels, then what the bowler feels. First person, natural, under 7 words each.`, true),
+      ask(`You write what two cricketers say out loud right after a ball, like real stump-mic talk. This ball: ${what} Match: ${match.runs}/${match.wkts}, ${match.overs * 6 - match.balls} balls left${match.inn ? `, ${Math.max(0, match.target - match.runs)} runs needed` : ""}. Recent balls (ball, shot, result): ${match.history.slice(-5).join("; ")}. Already said, do not repeat or reuse the wording: ${said.join(" | ") || "nothing"}. React to what actually happened: the delivery, the shot, the pressure, the last few balls. Use banter, sledging, self-talk, plans or frustration, with no abuse. Never just name a feeling such as "I'm relieved" or "I'm embarrassed". Under 9 words each. Reply with only a JSON array holding one object: [{"batter":"...","bowler":"..."}]. "batter" holds the bat and just faced the ball. "bowler" just threw it.`, true),
       wait(9000).then(() => { throw new Error("slow"); })
     ]);
-    talk = list.slice(0, 2).map(t => String(t).slice(0, 50));
+    talk = [list[0].batter, list[0].bowler].map(t => String(t || "").slice(0, 60));
+    said = said.concat(talk.filter(Boolean)).slice(-8);
   } catch {} // no reaction this time, the match carries on
 }
 function bubbles() {
@@ -321,7 +322,7 @@ async function nextBall() {
 function startMatch() {
   const teams = ["A", "B"].map(name => ({ name, status: "connecting" }));
   match = { teams, overs: OVERS, inn: 0, runs: 0, wkts: 0, balls: 0, target: 0, history: [], queue: [], next: null, last: "" };
-  state = "ready"; nextBall();
+  said = []; state = "ready"; nextBall();
 }
 for (const id of ["server"]) try { $(id).value = localStorage.getItem(id) || ""; } catch {}
 $("open").onclick = () => { if (ai) setAI(false); else $("panel").hidden = false; };
