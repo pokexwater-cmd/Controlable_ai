@@ -7,7 +7,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#6fae4e;touch-action:n
 canvas{display:block}
 #mem{position:fixed;left:10px;top:calc(10px + env(safe-area-inset-top));color:#fff;text-shadow:0 1px 3px #000;font-size:12px;white-space:pre-line;pointer-events:none;max-width:72vw;line-height:1.4}
 .cfg{position:fixed;width:44px;height:44px;border-radius:50%;border:2px solid #fff;color:#fff;font-size:20px;font-weight:700;background:#2d3b55cc;top:calc(10px + env(safe-area-inset-top));z-index:3}
-#cfg1{right:64px}
+#cfg1{right:10px}
 #cfg2{right:10px}
 #setup{position:fixed;inset:auto 20px;top:30%;background:#2d3b55;color:#fff;padding:16px;border-radius:14px;z-index:4}
 #setup input{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:10px;font-size:16px;border-radius:8px;border:0}
@@ -16,9 +16,9 @@ canvas{display:block}
 </style>
 <canvas id="c"></canvas>
 <div id="mem"></div>
-<button class="cfg" id="skip" style="right:118px">⏩</button>
+<button class="cfg" id="skip" style="right:64px">⏩</button>
 <button class="cfg" id="cfg1">1</button>
-<button class="cfg" id="cfg2">2</button>
+<button class="cfg" id="wipe" style="right:118px">🗑</button>
 <div id="setup" hidden>
   <h3 id="setupTitle">Connect AI brain</h3>
   <input id="url" placeholder="https://your-server.onrender.com">
@@ -85,7 +85,7 @@ function logEvent(text) {
 }
 
 // ---------- character factory ----------
-const known = ["walk", "run", "attack", "flee", "punch tree", "eat apple", "talk"];
+const known = ["walk", "run", "attack", "flee", "punch tree", "eat apple", "collect apple", "talk"];
 const colors = { body: ["#e8632c", "#2c7be8"], pack: ["#2d3b55", "#55312d"] };
 
 function makeChar(id, startX, startY, skin, name) {
@@ -94,12 +94,31 @@ function makeChar(id, startX, startY, skin, name) {
     health: 100, food: 100, running: false,
     wanderTarget: null, job: null, ai: false, busy: false, calls: 0, nextAsk: 0,
     heard: "", bubble: "", bubbleUntil: 0, url: "", pass: "", provider: "", skin,
-    punchUntil: 0, dead: false, score: 0, lessons: [], urgent: false,
+    punchUntil: 0, dead: false, score: 0, lessons: [], urgent: false, queue: [], holdUntil: 0, ms: 0, bag: 0, mem: { notes: [], lessons: [], deaths: 0, kills: 0, best: 0, score: 0 }, born: 0, diedAt: 0, lastHit: -1e9, fightStart: -1e9,
   };
   try { ch.url = localStorage.getItem("server" + id) || ""; ch.pass = localStorage.getItem("pass" + id) || ""; } catch {}
   return ch;
 }
-const chars = [makeChar(1, 760, 800, 0, "Char1"), makeChar(2, 840, 800, 1, "Char2")];
+const chars = [makeChar(1, 760, 800, 0, "Char1")];
+
+// ---------- lasting memory (survives death and reload) ----------
+for (const ch of chars) {
+  try { Object.assign(ch.mem, JSON.parse(localStorage.getItem("memory" + ch.id))); } catch {}
+  ch.lessons = ch.mem.lessons; ch.score = ch.mem.score;
+}
+function saveMemory(ch) {
+  ch.mem.lessons = ch.lessons; ch.mem.score = ch.score;
+  try { localStorage.setItem("memory" + ch.id, JSON.stringify(ch.mem)); } catch {}
+}
+setInterval(() => chars.forEach(saveMemory), 5000);
+
+function doCollect(ch) {
+  const a = nearestFallenApple(ch);
+  if (!a || dist(ch, a) >= 40 || ch.bag >= 5) return;
+  fallenApples = fallenApples.filter(x => x !== a);
+  ch.bag++;
+  logEvent(ch.name + " put an apple in the bag (" + ch.bag + "/5)");
+}
 
 function say(ch, text, seconds = 5) {
   ch.bubble = String(text).slice(0, 60);
@@ -144,8 +163,8 @@ function doPunch(ch) {
 }
 function doEat(ch) {
   const a = fallenApples.find(a => Math.hypot(ch.x - a.x, ch.y - a.y) < 40);
-  if (!a) { logEvent(ch.name + " tried to eat but no apple nearby"); return; }
-  fallenApples = fallenApples.filter(x => x !== a);
+  if (!a && !ch.bag) { logEvent(ch.name + " tried to eat but no apple nearby"); return; }
+  if (ch.bag) ch.bag--; else fallenApples = fallenApples.filter(x => x !== a);
   ch.food = Math.min(100, ch.food + 28);
   if (ch.food < 80) feedback(ch, 5, "you ate when hungry");
   logEvent(ch.name + " ate an apple (food now " + Math.round(ch.food) + ")");
@@ -170,7 +189,7 @@ function hitZombie(ch) {
   const z = nearestZombie(ch);
   if (!z || dist(ch, z) > 55) return;
   z.hp--;
-  if (z.hp <= 0) { zombies = zombies.filter(o => o !== z); feedback(ch, 20, "you killed a zombie"); }
+  if (z.hp <= 0) { zombies = zombies.filter(o => o !== z); ch.mem.kills++; feedback(ch, 20, "you killed a zombie"); }
 }
 
 function spawnZombie(ch) {
@@ -182,6 +201,21 @@ function spawnZombie(ch) {
 }
 
 function updateWorld(dt) {
+  for (const c of chars) {
+    if (!c.dead) continue;
+    const now = performance.now();
+    if (!c.diedAt) {
+      c.diedAt = now;
+      const lived = Math.round((now - c.born) / 1000);
+      c.mem.deaths++; c.mem.best = Math.max(c.mem.best, lived);
+      c.mem.notes.push("Life " + c.mem.deaths + " ended after " + lived + "s, " + (night ? "at night" : "by day") + ", food " + Math.round(c.food));
+      c.mem.notes = c.mem.notes.slice(-12); saveMemory(c);
+    } else if (now - c.diedAt > 5000) {
+      Object.assign(c, { x: 760, y: 800, health: 100, food: 100, bag: 0, dead: false, diedAt: 0, born: now, job: null, queue: [], fightStart: now });
+      zombies = []; clock = 0; night = false;
+      logEvent(c.name + " woke up again, memories intact");
+    }
+  }
   if (chars.every(c => c.dead)) return;
   clock += dt;
   if (clock >= PHASE) {
@@ -212,7 +246,14 @@ function updateWorld(dt) {
       t.health = Math.max(0, t.health - 8);
       feedback(t, -8, "a zombie hit you");
       // interrupt the current plan so the AI can react now
-      if (t.job && !["attack", "flee"].includes(t.job.kind)) t.job = null;
+      const now = performance.now();
+      if (now - t.lastHit > 5000) { t.fightStart = now; say(t, "Ouch! Zombie!", 2); }
+      t.lastHit = now;
+      // reflex: react this instant, without waiting for the server
+      if (t.ai && !["attack", "flee"].includes(t.job?.kind)) {
+        t.queue = []; t.job = null;
+        startJob(t, t.health > 30 ? "attack" : "flee");
+      }
       if (!t.urgent) { t.urgent = true; t.nextAsk = Math.min(t.nextAsk, performance.now() + 500); }
       if (t.health <= 0) { t.dead = true; feedback(t, -50, "you died"); }
     }
@@ -248,6 +289,15 @@ function startJob(ch, text) {
       const path = findPath(ch.x, ch.y, t.x + (ch.x < t.x ? -1 : 1) * (t.r + 30), t.y);
       if (path) ch.job = { kind: "move", path, time: 0, then: "punch tree" };
     }
+  } else if (text === "collect apple") {
+    const a = nearestFallenApple(ch);
+    if (a && dist(ch, a) < 40) doCollect(ch);
+    else if (a) {
+      const path = findPath(ch.x, ch.y, a.x, a.y);
+      if (path) ch.job = { kind: "move", path, time: 0, then: "collect apple" };
+    }
+  } else if (text === "eat apple" && ch.bag) {
+    doEat(ch);
   } else if (text === "eat apple") {
     const a = nearestFallenApple(ch);
     if (a && Math.hypot(ch.x - a.x, ch.y - a.y) < 40) {
@@ -278,6 +328,7 @@ function autopilot(ch, dt) {
   if (!ch.job.path.length) {
     if (ch.job.then === "punch tree") doPunch(ch);
     else if (ch.job.then === "eat apple") doEat(ch);
+    else if (ch.job.then === "collect apple") doCollect(ch);
     ch.job = null;
     return;
   }
@@ -287,6 +338,10 @@ function autopilot(ch, dt) {
 
 function update(ch, dt) {
   if (ch.dead) return;
+  if (ch.ai && !ch.job && ch.queue.length && performance.now() >= ch.holdUntil) {
+    startJob(ch, ch.queue.shift());
+    if (!ch.job) ch.holdUntil = performance.now() + 700; // instant actions
+  }
   autopilot(ch, dt);
   const l = Math.hypot(ch.inputX, ch.inputY);
   ch.moving = l > .15;
@@ -315,48 +370,51 @@ setInterval(() => {
 // ---------- AI brain (per character) ----------
 async function think(ch) {
   if (ch.dead) return;
-  if (!ch.ai || ch.busy || ch.job || performance.now() < ch.nextAsk) return;
+  if (!ch.ai || ch.busy || (ch.queue.length > 2 && !ch.urgent) || performance.now() < ch.nextAsk) return;
   ch.busy = true; ch.calls++; ch.urgent = false;
   if (ch.calls >= 300) { setAI(ch, false); ch.busy = false; return say(ch, "I need a rest"); }
   const message = ch.heard; ch.heard = "";
-  const other = chars.find(o => o !== ch);
-  const rules = 'You are a small human-like character in a 2D survival game, trying to survive for as long as possible alongside another AI character. ' +
-    'Reply ONLY with JSON: {"say":"under 12 words, talk naturally to the other character like a real person, can be empty string","command":"one command or empty string"}. ' +
-    'Your goal is the highest score: act to earn rewards and avoid repeating penalties. Every 10 minutes day and night swap; zombies spawn at night and hurt you. ' +
-    'Commands: attack (chase and punch the nearest zombie, 3 hits kill it), flee (run away from the nearest zombie), walk (wander somewhere new), run (wander faster), "punch tree" (hit the nearest tree to knock down an apple), "eat apple" (eat the nearest fallen apple to restore food), talk (say something without moving). ' +
-    'Your food drains over time; if food hits 0 your health drains too; if health hits 0 you die. Eating apples restores food. Talk to the other character like real humans would - react to what they say, ask questions, comment on your surroundings or hunger.';
-  const state = "Your name: " + ch.name +
-    "\nYour position: " + Math.round(ch.x) + "," + Math.round(ch.y) +
-    "\nYour health: " + Math.round(ch.health) + "/100, food: " + Math.round(ch.food) + "/100" +
-    "\nOther character (" + other.name + ") position: " + Math.round(other.x) + "," + Math.round(other.y) +
-    "\nOther character health/food: " + Math.round(other.health) + "/" + Math.round(other.food) +
-    (other.dead ? " (DEAD)" : "") +
-    "\nRecent world events (oldest first, shared memory of what both of you did/said):\n" + (worldLog.join("\n") || "none yet") +
-    "\nTime: " + (night ? "NIGHT" : "DAY") + " " + dayNo + ", " + Math.round(PHASE - clock) + "s until " + (night ? "sunrise" : "night") +
-    "\nNearest zombies: " + (zombies.slice().sort((a, b) => dist(ch, a) - dist(ch, b)).slice(0, 3).map(z => Math.round(dist(ch, z)) + " away").join(", ") || "none") +
-    "\nYour score: " + ch.score + "\nRecent rewards/penalties:\n" + (ch.lessons.join("\n") || "none") +
+  const rules = 'You are a lone human-like character in a 2D survival game. Survive as long as possible and get the highest score. ' +
+    'Reply ONLY with JSON: {"say":"a short thought, under 12 words, or empty","commands":["next 5 commands, in order"],"remember":"one useful lesson for your future lives, or empty"}. ' +
+    'Commands: walk, run, "punch tree" (knocks down an apple), "collect apple" (store in bag, max 5), "eat apple" (from bag, else from ground), attack (chase the nearest zombie, 3 hits kill it), flee, talk. ' +
+    'Food drains over time; at 0 your health drains. Day and night swap every 10 minutes; zombies spawn at night, so gather food by day. Your memory lasts after death: use it.';
+  const tree = nearestTree(ch), apple = nearestFallenApple(ch);
+  const state = "Health " + Math.round(ch.health) + "/100, food " + Math.round(ch.food) + "/100, apples in bag " + ch.bag + "/5" +
+    "\nTime: " + (night ? "NIGHT" : "DAY") + " " + dayNo + ", " + Math.round(PHASE - clock) + "s left" +
+    "\nNearest tree with apples: " + (tree ? Math.round(dist(ch, tree)) + " away" : "none") +
+    "\nNearest apple on ground: " + (apple ? Math.round(dist(ch, apple)) + " away" : "none") +
+    "\nNearest zombies: " + (zombies.slice().sort((x, y) => dist(ch, x) - dist(ch, y)).slice(0, 3).map(z => Math.round(dist(ch, z)) + " away").join(", ") || "none") +
+    "\nDoing now: " + (ch.job ? ch.job.kind : "nothing") +
+    "\nScore " + ch.score + ", deaths " + ch.mem.deaths + ", zombies killed " + ch.mem.kills + ", longest life " + ch.mem.best + "s" +
+    "\nYour memories:\n" + (ch.mem.notes.join("\n") || "none yet") +
+    "\nRecent rewards/penalties:\n" + (ch.lessons.join("\n") || "none") +
+    "\nRecent events:\n" + (worldLog.slice(-8).join("\n") || "none") +
     (message ? "\nA human player says to you: " + message : "");
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 30000), sent = performance.now();
   try {
     const res = await fetch(ch.url.trim().replace(/\/(chat)?$/, "") + "/chat", {
-      method: "POST",
+      method: "POST", signal: stop.signal,
       headers: { "Content-Type": "application/json", "x-password": ch.pass },
-      body: JSON.stringify({ messages: [{ role: "system", content: rules }, { role: "user", content: state }] }),
+      body: JSON.stringify({ fast: true, messages: [{ role: "system", content: rules }, { role: "user", content: state }] }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error);
     const found = data.reply.replace(/<think>[\s\S]*?<\/think>/g, "").match(/\{[^{}]*\}/);
     const answer = JSON.parse(found[0]);
-    if (ch.ai) {
+    if (ch.ai && sent >= ch.fightStart) {
       if (answer.say) say(ch, answer.say);
       ch.provider = data.provider;
-      const command = String(answer.command || "").toLowerCase().trim();
-      if (known.includes(command)) startJob(ch, command);
+      ch.ms = performance.now() - sent;
+      const note = String(answer.remember || "").slice(0, 100);
+      if (note && !ch.mem.notes.includes(note)) { ch.mem.notes = [...ch.mem.notes, note].slice(-12); saveMemory(ch); }
+      ch.queue = [].concat(answer.commands || answer.command || []).map(x => String(x).toLowerCase().trim()).filter(x => known.includes(x)).slice(0, 5);
     }
   } catch (e) {
-    if (e instanceof TypeError || e instanceof SyntaxError) say(ch, "Bad reply, retrying");
+    if (e.name === "AbortError" || e instanceof TypeError || e instanceof SyntaxError) say(ch, "Bad reply, retrying");
     else { setAI(ch, false); say(ch, e.message || "AI error", 8); }
   }
-  ch.busy = false; ch.nextAsk = performance.now() + (ch.urgent ? 500 : 3500);
+  clearTimeout(timer);
+  ch.busy = false; ch.nextAsk = performance.now() + (ch.urgent ? 300 : 1000);
 }
 setInterval(() => chars.forEach(think), 600);
 
@@ -371,8 +429,14 @@ function openSetup(ch) {
   el("setup").hidden = false;
 }
 el("skip").onclick = () => clock = PHASE; // testing: jump to next day/night
+el("wipe").onclick = () => {
+  if (!confirm("Erase the character's memory?")) return;
+  for (const ch of chars) {
+    ch.mem = { notes: [], lessons: [], deaths: 0, kills: 0, best: 0, score: 0 };
+    ch.lessons = []; ch.score = 0; saveMemory(ch);
+  }
+};
 el("cfg1").onclick = () => openSetup(chars[0]);
-el("cfg2").onclick = () => openSetup(chars[1]);
 el("close").onclick = () => el("setup").hidden = true;
 el("start").onclick = () => {
   if (!el("url").value || !el("pass").value || !setupFor) return;
@@ -424,9 +488,25 @@ function drawChar(ch) {
   }
 }
 
+// camera follows whoever is busiest, and glides when it switches
+let focus = chars[0], switchedAt = 0;
+const view = { x: chars[0].x, y: chars[0].y, t: performance.now() };
+function activity(ch) {
+  const now = performance.now();
+  if (ch.dead) return -1;
+  if (now - ch.lastHit < 3000) return 3;
+  if (ch.job && ["attack", "flee"].includes(ch.job.kind)) return 2;
+  return ch.moving || now < ch.punchUntil ? 1 : 0;
+}
+
 function draw() {
-  const midX = (chars[0].x + chars[1].x) / 2, midY = (chars[0].y + chars[1].y) / 2;
-  const camX = midX - W / 2, camY = midY - H / 2;
+  const now = performance.now(), other = chars.find(c => c !== focus);
+  const diff = other ? activity(other) - activity(focus) : 0;
+  // danger switches fast; otherwise stay at least 4s so it doesn't flicker
+  if (diff > 0 && now - switchedAt > (activity(other) >= 2 ? 1000 : 4000)) { focus = other; switchedAt = now; }
+  const k = 1 - Math.exp(-(now - view.t) / 200);
+  view.t = now; view.x += (focus.x - view.x) * k; view.y += (focus.y - view.y) * k;
+  const camX = view.x - W / 2, camY = view.y - H / 2;
   g.fillStyle = "#3f7f3c"; g.fillRect(0, 0, W, H);
   g.save(); g.translate(-camX, -camY);
   g.fillStyle = "#74b852"; g.fillRect(0, 0, MAP, MAP);
@@ -477,7 +557,7 @@ function draw() {
 function updateMemPanel() {
   const left = Math.ceil(PHASE - clock);
   el("mem").textContent = (night ? "🌙 Night " : "☀️ Day ") + dayNo + "  " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") + "\n" + chars.map(ch =>
-    ch.name + " [" + (ch.ai ? ch.provider || "connecting..." : "off") + "] HP:" + Math.round(ch.health) + " Food:" + Math.round(ch.food) + " Score:" + ch.score
+    ch.name + " [" + (ch.ai ? ch.provider || "connecting..." : "off") + "] HP:" + Math.round(ch.health) + " Food:" + Math.round(ch.food) + " Score:" + ch.score + " Bag:" + ch.bag + " Deaths:" + ch.mem.deaths + (ch.ms ? " Reply:" + (ch.ms / 1000).toFixed(1) + "s" : "")
   ).join("\n") + "\n\n" + worldLog.slice(-6).join("\n");
 }
 
