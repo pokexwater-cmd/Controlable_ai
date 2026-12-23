@@ -1,355 +1,493 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
-<title>AI Cricket</title>
+<title>Little World - Survival</title>
 <style>
-html,body{margin:0;height:100%;overflow:hidden;background:#3f7f3c;font-family:system-ui,sans-serif;user-select:none;touch-action:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#6fae4e;touch-action:none;font-family:system-ui,sans-serif;user-select:none}
 canvas{display:block}
-#info{position:fixed;left:10px;right:10px;top:calc(10px + env(safe-area-inset-top));background:#2d3b55dd;color:#fff;padding:10px;border-radius:12px;text-align:center;font-weight:700}
-#open{position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));padding:10px 14px;border:2px solid #fff;border-radius:20px;background:#2d3b55;color:#fff;font-weight:700}
-#panel{position:fixed;left:12px;right:12px;bottom:calc(64px + env(safe-area-inset-bottom));background:#2d3b55;padding:14px;border-radius:14px;display:grid;gap:10px}
-#open.on{background:#e8632c}
-#panel[hidden]{display:none}
-#panel input,#panel button{padding:12px;border-radius:8px;border:0;font-size:16px;user-select:text}
-#panel button{background:#e8632c;color:#fff;font-weight:700}
+#mem{position:fixed;left:10px;top:calc(10px + env(safe-area-inset-top));color:#fff;text-shadow:0 1px 3px #000;font-size:12px;white-space:pre-line;pointer-events:none;max-width:72vw;line-height:1.4}
+.cfg{position:fixed;width:44px;height:44px;border-radius:50%;border:2px solid #fff;color:#fff;font-size:20px;font-weight:700;background:#2d3b55cc;top:calc(10px + env(safe-area-inset-top));z-index:3}
+#cfg1{right:64px}
+#cfg2{right:10px}
+#setup{position:fixed;inset:auto 20px;top:30%;background:#2d3b55;color:#fff;padding:16px;border-radius:14px;z-index:4}
+#setup input{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:10px;font-size:16px;border-radius:8px;border:0}
+#setup button{padding:10px 16px;border:0;border-radius:8px;font-weight:700;margin-right:8px}
+#setup h3{margin:0 0 6px}
 </style>
 <canvas id="c"></canvas>
-<div id="info">Tap AI off to connect your server</div>
-<button id="open">AI off</button>
-<div id="panel" hidden>
-<input id="server" type="url" placeholder="https://your-server.onrender.com">
-<input id="password" type="password" placeholder="Server password">
-<button id="save">Start AI</button>
-<button id="close">Cancel</button>
+<div id="mem"></div>
+<button class="cfg" id="skip" style="right:118px">⏩</button>
+<button class="cfg" id="cfg1">1</button>
+<button class="cfg" id="cfg2">2</button>
+<div id="setup" hidden>
+  <h3 id="setupTitle">Connect AI brain</h3>
+  <input id="url" placeholder="https://your-server.onrender.com">
+  <input id="pass" type="password" placeholder="Server password">
+  <button id="start">Start AI</button><button id="close">Cancel</button>
 </div>
 <script>
-const OVERS = 2;
-const c = document.getElementById("c"), g = c.getContext("2d"), info = document.getElementById("info");
+const c = document.getElementById("c"), g = c.getContext("2d");
 let W, H;
 function size() {
   const d = devicePixelRatio || 1;
-  W = innerWidth; H = innerHeight; c.width = W * d; c.height = H * d;
-  c.style.width = W + "px"; c.style.height = H + "px"; g.setTransform(d, 0, 0, d, 0, 0);
+  W = innerWidth; H = innerHeight;
+  c.width = W * d; c.height = H * d;
+  c.style.width = W + "px"; c.style.height = H + "px";
+  g.setTransform(d, 0, 0, d, 0, 0);
 }
 addEventListener("resize", size); size();
 
-// real sizes: M pixels = 1 metre. Pitch 20.12 m x 3.05 m, stumps 71 cm, crease 1.22 m, boundary 65 m
-const M = 13, CX = 1000, CY = 1000, R = 65 * M, G = 9.81 * M, DRAG = .006 / M;
-const END = 10.06 * M, stumpY = CY + END, batY = stumpY - 1.22 * M, relY = CY - END + 1.22 * M;
-// km/h, length = metres from the batter's stumps to the bounce, swing = sideways m/s², turn = m/s off the pitch
-const types = {
-  "Good length": { kmh: 135, len: 7 }, "Yorker": { kmh: 142, len: 1.3 }, "Bouncer": { kmh: 138, len: 11 },
-  "Outswing": { kmh: 132, len: 5.5, swing: 3.5 }, "Inswing": { kmh: 132, len: 5.5, swing: -3.5 },
-  "Slower ball": { kmh: 105, len: 6 }, "Off spin": { kmh: 85, len: 4.5, turn: -2.6 }
-};
-const home = [[-20,18],[22,16],[-45,0],[48,-3],[-33,-35],[35,-37],[-14,-55],[18,45],[-30,48]].map(([x,y]) => [CX + x * M, CY + y * M]);
-const fielders = home.map(([x,y]) => ({ x, y }));
-const bowler = { x: CX + 9, y: relY - 190 }, batter = { x: CX - 9, y: batY }, keeper = { x: CX, y: stumpY + 6 * M };
-const ball = { x: bowler.x, y: bowler.y, z: 40, vx: 0, vy: 0, vz: 0 };
-// angle: -90 straight, 0 square off side, 180 square leg
-const shots = {
-  Defend: { angle: -90, power: 7, loft: 0 }, Drive: { angle: -62, power: 33, loft: 1 },
-  Cut: { angle: 5, power: 30, loft: 0 }, Pull: { angle: -172, power: 31, loft: 8 },
-  Flick: { angle: -138, power: 29, loft: 1 }, Sweep: { angle: 155, power: 27, loft: 0 },
-  Loft: { angle: -90, power: 27, loft: 17 }
-};
-// how well each shot suits each ball (0 to 1), in the order of the shots above
-const fit = {
-  "Good length": [1, .8, .4, .2, .6, .3, .5], "Yorker": [.9, .4, .1, .1, .8, .1, .2],
-  "Bouncer": [.6, .1, .7, 1, .2, .1, .3], "Outswing": [.9, .8, .6, .2, .3, .1, .3],
-  "Inswing": [.9, .6, .2, .3, .8, .2, .3], "Slower ball": [.7, .6, .5, .6, .6, .7, .9],
-  "Off spin": [.8, .6, .4, .5, .7, .9, .8]
-};
-let plan = null, note = "", timed = "";
-const lines = { off: .3, stumps: 0, leg: -.3 }; // metres from middle stump
-let state = "ready", type, wasHit, bounced, stumpsDown = false, zoom = 1, cam = { x: CX, y: CY };
+const MAP = 1600;
+let seed = 7;
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const pond = { x: 1130, y: 520, rx: 190, ry: 130 };
+const trees = [[300,300],[470,220],[240,620],[1350,260],[1420,900],[1250,1300],[380,1250],[560,1380],[900,240],[200,1000],[1050,1050]].map(([x,y]) => ({ x, y, r: 46 + rand() * 18, apples: 3, regrowAt: 0 }));
+const rocks = [[650,520],[980,900],[520,960],[1300,700]].map(([x,y]) => ({ x, y, r: 24 }));
+const tufts = Array.from({ length: 700 }, () => [rand() * MAP, rand() * MAP]);
+const flowers = Array.from({ length: 120 }, () => [rand() * MAP, rand() * MAP, ["#fff", "#ffd83d", "#ff7aa8"][rand() * 3 | 0]]);
 
-function bowl() {
-  if (state !== "ready" && state !== "over") return;
-  fielders.forEach((f, i) => { f.x = home[i][0]; f.y = home[i][1]; });
-  bowler.y = relY - 190; stumpsDown = false; sw = null; wasHit = bounced = false; plan = null; note = ""; timed = "";
-  type = match.ball;
-  state = "run"; info.textContent = "Running in...";
-}
-const noise = () => Math.random() + Math.random() - 1;
-function makePlan({ guess, shot, attack }) {
-  const suits = fit[type][Object.keys(shots).indexOf(shot)];
-  // fooled by pace: expecting a faster ball makes the swing early, a slower one makes it late
-  const fooled = (1 / types[type].kmh - 1 / types[guess].kmh) * 18 * 25;
-  const wrongSide = (match.line === "off" && ["Flick", "Pull", "Sweep"].includes(shot)) || (match.line === "leg" && ["Cut", "Drive"].includes(shot));
-  const err = Math.max(-.25, Math.min(.25, fooled + (guess === type ? 0 : noise() * .09) + noise() * (.025 + (1 - suits) * .09 + attack * .012 + (wrongSide ? .07 : 0))));
-  return { name: shot, guess, attack, err };
-}
-// swing clock: s = 0 is the moment the bat reaches the hitting point
-let sw = null, step = 0;
-function startSwing(name, s) { sw = { name, s }; }
-function release() {
-  const t = types[type], speed = t.kmh / 3.6 * M, jitter = () => Math.random() - .5;
-  Object.assign(ball, { x: bowler.x, y: relY, z: 2.2 * M });
-  const by = stumpY - (t.len + jitter() * .6) * M, time = (by - relY) / speed;
-  const acc = (t.swing || 0) * M, aim = CX + (lines[match.line] + jitter() * .2 - (t.turn || 0) * .1) * M;
-  ball.vy = speed; ball.vx = (aim - ball.x) / time - acc * time / 2; ball.acc = acc; ball.turn = (t.turn || 0) * M;
-  ball.vz = (G * time * time / 2 - ball.z) / time; // lands exactly on the chosen length
-  state = "live"; info.textContent = type + " · " + t.kmh + " km/h";
-  plan = makePlan(match.call); startSwing(plan.name, plan.err - (batY - relY) / speed);
-}
-function end(text) { state = "over"; info.textContent = (note || type) + " · " + text; score(text); }
-function contact() {
-  const { name, err, attack, guess } = plan, shot = shots[name], off = Math.abs(err);
-  const timing = off < .04 ? "Perfect" : off < .09 ? "Good" : off < .16 ? "Edge" : err > 0 ? "Too early" : "Too late";
-  timed = timing + (off < .04 ? "" : ` by ${Math.round(off * 1000)} ms ${err > 0 ? "early" : "late"}`) + (off >= .16 ? ", missed" : "");
-  note = name + " · " + timing + (guess && guess !== type ? " · fooled" : ""); plan = null;
-  if (off >= .16) { info.textContent = note; return; } // missed, the ball carries on
-  wasHit = true; bounced = false;
-  let angle = shot.angle - err * 300, power = shot.power * M * (off < .04 ? 1 : .72) * [.8, 1, 1.12][attack], loft = shot.loft * M * (attack === 2 && name !== "Loft" ? 1.6 : 1) + (attack === 2 && !shot.loft ? 9 * M : 0);
-  if (timing === "Edge") { angle = 90 + (err > 0 ? 18 : -18) + (Math.random() * 24 - 12); power = (14 + Math.random() * 9) * M; loft = Math.random() * 9 * M; }
-  if (attack === 2 && off > .02 && timing !== "Edge") power *= .78; // only a clean strike clears the rope
-  const a = angle * Math.PI / 180;
-  ball.vx = Math.cos(a) * power; ball.vy = Math.sin(a) * power;
-  ball.z = Math.max(ball.z, 6); ball.vz = loft || -2 * M;
-  info.textContent = note;
-}
-function toward(o, x, y, step) {
-  const d = Math.hypot(x - o.x, y - o.y);
-  if (d > step) { o.x += (x - o.x) / d * step; o.y += (y - o.y) / d * step; } else { o.x = x; o.y = y; }
-}
-function update(dt) {
-  if (sw) sw.s += dt;
-  const t = types[type], want = !sw ? 0 : ["Cut", "Pull"].includes(sw.name) || (t && t.len > 8) ? .6 * M : -.9 * M;
-  step += (want - step) * Math.min(1, dt * 9); batter.y = batY + step; // front or back foot, eased
-  if (state === "run") {
-    bowler.y += 6 * M * dt; ball.x = bowler.x; ball.y = bowler.y; ball.z = 40;
-    if (bowler.y >= relY) release();
-    return;
-  }
-  if (state !== "live") return;
-  const oldY = ball.y;
-  if (!wasHit && !bounced) ball.vx += ball.acc * dt;
-  if (wasHit) { const drag = Math.max(0, 1 - DRAG * Math.hypot(ball.vx, ball.vy, ball.vz) * dt); ball.vx *= drag; ball.vy *= drag; ball.vz *= drag; }
-  ball.x += ball.vx * dt; ball.y += ball.vy * dt; ball.z += ball.vz * dt; ball.vz -= G * dt;
-  if (ball.z <= 0) {
-    ball.z = 0;
-    if (ball.vz < -M) { ball.vz *= -.55; ball.vx *= .88; ball.vy *= .88; } else ball.vz = 0;
-    if (!wasHit && !bounced) ball.vx += ball.turn; // spin grips the pitch
-    bounced = true;
-  }
-  if (ball.z === 0 && ball.vz === 0) { const k = Math.pow(.5, dt); ball.vx *= k; ball.vy *= k; }
-  if (!wasHit) {
-    if (plan && oldY < batY && ball.y >= batY) { contact(); if (wasHit) return; }
-    if (oldY < stumpY && ball.y >= stumpY && Math.abs(ball.x - CX) < .15 * M && ball.z < .73 * M) { stumpsDown = true; return end("BOWLED!"); }
-    if (ball.y >= keeper.y) { ball.y = keeper.y; return end(note ? "keeper takes it" : "left alone"); }
-    return;
-  }
-  if (Math.hypot(ball.x - CX, ball.y - CY) > R) return end(bounced ? "FOUR!" : "SIX!");
-  if (!bounced && ball.y > batY + 2 * M && Math.hypot(ball.x - keeper.x, ball.y - keeper.y) < 2 * M && ball.z < 2.4 * M) return end("CAUGHT behind!");
-  let near = fielders[0];
-  for (const f of fielders) if (Math.hypot(f.x - ball.x, f.y - ball.y) < Math.hypot(near.x - ball.x, near.y - ball.y)) near = f;
-  toward(near, ball.x, ball.y, 6.5 * M * dt);
-  if (Math.hypot(near.x - ball.x, near.y - ball.y) < 1.2 * M && ball.z < 2.4 * M && Math.hypot(ball.x - batter.x, ball.y - batter.y) > 60) return end(bounced ? "Fielded" : "CAUGHT!");
-  if (Math.hypot(ball.vx, ball.vy) < .6 * M && ball.z === 0) end("Ball stopped");
+// fallen apples lying on the ground, waiting to be eaten
+let fallenApples = [];
+
+function blocked(x, y) {
+  if (x < 30 || y < 30 || x > MAP - 30 || y > MAP - 30) return true;
+  if (((x - pond.x) / (pond.rx + 12)) ** 2 + ((y - pond.y) / (pond.ry + 12)) ** 2 < 1) return true;
+  if (trees.some(t => Math.hypot(x - t.x, y - t.y) < t.r * .45 + 14)) return true;
+  return rocks.some(r => Math.hypot(x - r.x, y - r.y) < r.r + 10);
 }
 
-function oval(x, y, rx, ry, color, a = 0) { g.fillStyle = color; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, 7); g.fill(); }
-function person(o, angle, shirt, z = 0) {
-  oval(o.x + 2, o.y + 4, 9, 6, "#0004");
-  g.save(); g.translate(o.x, o.y - z); g.scale(.55, .55); g.rotate(angle);
-  oval(0, -7, 8, 5, "#3a2c2c"); oval(0, 7, 8, 5, "#3a2c2c");
-  oval(0, -17, 6, 5, "#f2bd92"); oval(0, 17, 6, 5, "#f2bd92");
-  oval(0, 0, 11, 17, shirt); oval(2, 0, 10, 10, "#f2bd92"); oval(0, 0, 10, 10.5, "#4a2a1c");
+function findPath(fromX, fromY, tx, ty) {
+  const C = 20, N = MAP / C, at = i => [(i % N) * C + 10, (i / N | 0) * C + 10];
+  const cell = (x, y) => (y / C | 0) * N + (x / C | 0);
+  const start = cell(fromX, fromY), from = new Map([[start, null]]), open = [start];
+  for (let k = 0; k < open.length; k++) {
+    const i = open[k], [x, y] = at(i);
+    if (Math.hypot(x - tx, y - ty) <= 20) {
+      const path = [];
+      for (let j = i; j !== start; j = from.get(j)) path.unshift(at(j));
+      return path;
+    }
+    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) {
+      const nx = x + dx * C, ny = y + dy * C;
+      if (blocked(nx, ny) || (dx && dy && (blocked(nx, y) || blocked(x, ny)))) continue;
+      const n = cell(nx, ny);
+      if (!from.has(n)) { from.set(n, i); open.push(n); }
+    }
+  }
+  return null;
+}
+
+// ---------- shared world event log (both AIs see this) ----------
+let worldLog = [];
+function logEvent(text) {
+  worldLog.push(text);
+  if (worldLog.length > 20) worldLog.shift();
+}
+
+// ---------- character factory ----------
+const known = ["walk", "run", "attack", "flee", "punch tree", "eat apple", "talk"];
+const colors = { body: ["#e8632c", "#2c7be8"], pack: ["#2d3b55", "#55312d"] };
+
+function makeChar(id, startX, startY, skin, name) {
+  const ch = {
+    id, name, x: startX, y: startY, angle: Math.PI / 2, step: 0, moving: false,
+    health: 100, food: 100, running: false,
+    wanderTarget: null, job: null, ai: false, busy: false, calls: 0, nextAsk: 0,
+    heard: "", bubble: "", bubbleUntil: 0, url: "", pass: "", provider: "", skin,
+    punchUntil: 0, dead: false, score: 0, lessons: [], urgent: false,
+  };
+  try { ch.url = localStorage.getItem("server" + id) || ""; ch.pass = localStorage.getItem("pass" + id) || ""; } catch {}
+  return ch;
+}
+const chars = [makeChar(1, 760, 800, 0, "Char1"), makeChar(2, 840, 800, 1, "Char2")];
+
+function say(ch, text, seconds = 5) {
+  ch.bubble = String(text).slice(0, 60);
+  ch.bubbleUntil = performance.now() + seconds * 1000;
+  if (text) logEvent(ch.name + " said: \"" + ch.bubble + "\"");
+}
+
+function pickWander(ch) {
+  for (let tries = 0; tries < 20; tries++) {
+    const x = ch.x + (rand() - .5) * 500, y = ch.y + (rand() - .5) * 500;
+    if (x > 40 && y > 40 && x < MAP - 40 && y < MAP - 40 && !blocked(x, y)) return { x, y };
+  }
+  return null;
+}
+
+function nearestTree(ch) {
+  let best = null, bestD = Infinity;
+  for (const t of trees) {
+    if (t.apples <= 0) continue;
+    const d = Math.hypot(ch.x - t.x, ch.y - t.y);
+    if (d < bestD) { bestD = d; best = t; }
+  }
+  return best;
+}
+function nearestFallenApple(ch) {
+  let best = null, bestD = Infinity;
+  for (const a of fallenApples) {
+    const d = Math.hypot(ch.x - a.x, ch.y - a.y);
+    if (d < bestD) { bestD = d; best = a; }
+  }
+  return best;
+}
+
+function doPunch(ch) {
+  ch.punchUntil = performance.now() + 400;
+  const t = trees.find(t => Math.hypot(ch.x - t.x, ch.y - t.y) < t.r + 50 && t.apples > 0);
+  if (!t) { logEvent(ch.name + " punched the air (no tree nearby)"); return; }
+  t.apples--;
+  fallenApples.push({ x: t.x + (rand() - .5) * t.r, y: t.y + t.r * .8, id: Math.random() });
+  if (t.apples <= 0) t.regrowAt = performance.now() + 30000;
+  logEvent(ch.name + " punched a tree, an apple fell");
+}
+function doEat(ch) {
+  const a = fallenApples.find(a => Math.hypot(ch.x - a.x, ch.y - a.y) < 40);
+  if (!a) { logEvent(ch.name + " tried to eat but no apple nearby"); return; }
+  fallenApples = fallenApples.filter(x => x !== a);
+  ch.food = Math.min(100, ch.food + 28);
+  if (ch.food < 80) feedback(ch, 5, "you ate when hungry");
+  logEvent(ch.name + " ate an apple (food now " + Math.round(ch.food) + ")");
+}
+
+// ---------- day/night, zombies, reward/penalty ----------
+const PHASE = 600; // seconds: 10 min day, then 10 min night
+let clock = 0, night = false, dayNo = 1, spawnIn = 0, dark = 0;
+let zombies = [];
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const nearestZombie = ch => zombies.reduce((b, z) => !b || dist(ch, z) < dist(ch, b) ? z : b, null);
+
+function feedback(ch, points, why) {
+  ch.score += points;
+  ch.lessons.push((points > 0 ? "REWARD +" : "PENALTY ") + points + ": " + why);
+  if (ch.lessons.length > 6) ch.lessons.shift();
+  logEvent(ch.name + " " + ch.lessons.at(-1));
+}
+
+function hitZombie(ch) {
+  ch.punchUntil = performance.now() + 300;
+  const z = nearestZombie(ch);
+  if (!z || dist(ch, z) > 55) return;
+  z.hp--;
+  if (z.hp <= 0) { zombies = zombies.filter(o => o !== z); feedback(ch, 20, "you killed a zombie"); }
+}
+
+function spawnZombie(ch) {
+  for (let i = 0; i < 20; i++) {
+    const a = rand() * 7, r = 260 + rand() * 140;
+    const x = ch.x + Math.cos(a) * r, y = ch.y + Math.sin(a) * r;
+    if (!blocked(x, y)) return zombies.push({ x, y, hp: 3, cool: 0, angle: 0 });
+  }
+}
+
+function updateWorld(dt) {
+  if (chars.every(c => c.dead)) return;
+  clock += dt;
+  if (clock >= PHASE) {
+    clock = 0; night = !night; spawnIn = 3;
+    if (night) logEvent("Night has fallen. Zombies are coming!");
+    else {
+      zombies = []; dayNo++; logEvent("The sun rose, zombies burned away");
+      for (const c of chars) if (!c.dead) feedback(c, 30, "you survived the night");
+    }
+  }
+  dark += ((night ? .6 : 0) - dark) * Math.min(1, dt);
+  const alive = chars.filter(c => !c.dead);
+  if (night && (spawnIn -= dt) <= 0) {
+    spawnIn = 25;
+    for (const c of alive) if (zombies.length < 6) spawnZombie(c);
+  }
+  for (const z of zombies) {
+    const t = alive.filter(c => !c.dead).sort((a, b) => dist(z, a) - dist(z, b))[0];
+    if (!t) break;
+    z.cool -= dt;
+    z.angle = Math.atan2(t.y - z.y, t.x - z.x);
+    if (dist(z, t) > 30) {
+      const vx = Math.cos(z.angle) * 70 * dt, vy = Math.sin(z.angle) * 70 * dt;
+      if (!blocked(z.x + vx, z.y)) z.x += vx;
+      if (!blocked(z.x, z.y + vy)) z.y += vy;
+    } else if (z.cool <= 0) {
+      z.cool = 1.2;
+      t.health = Math.max(0, t.health - 8);
+      feedback(t, -8, "a zombie hit you");
+      // interrupt the current plan so the AI can react now
+      if (t.job && !["attack", "flee"].includes(t.job.kind)) t.job = null;
+      if (!t.urgent) { t.urgent = true; t.nextAsk = Math.min(t.nextAsk, performance.now() + 500); }
+      if (t.health <= 0) { t.dead = true; feedback(t, -50, "you died"); }
+    }
+  }
+}
+
+function startJob(ch, text) {
+  if (text === "attack" || text === "flee") {
+    const z = nearestZombie(ch);
+    if (!z) return;
+    if (text === "attack") { ch.running = true; ch.job = { kind: "attack", target: z, time: 0, cool: 0 }; return; }
+    const away = Math.atan2(ch.y - z.y, ch.x - z.x);
+    for (const turn of [0, .7, -.7, 1.5, -1.5, 2.3, -2.3]) {
+      const x = ch.x + Math.cos(away + turn) * 260, y = ch.y + Math.sin(away + turn) * 260;
+      if (blocked(x, y)) continue;
+      const path = findPath(ch.x, ch.y, x, y);
+      if (path) { ch.running = true; ch.job = { kind: "flee", path, time: 0 }; return; }
+    }
+    return;
+  }
+  if (text === "walk" || text === "run") {
+    ch.running = text === "run";
+    const target = pickWander(ch);
+    if (!target) return;
+    const path = findPath(ch.x, ch.y, target.x, target.y);
+    if (!path) return;
+    ch.job = { kind: "move", path, time: 0 };
+  } else if (text === "punch tree") {
+    const t = nearestTree(ch);
+    if (t && Math.hypot(ch.x - t.x, ch.y - t.y) < t.r + 50) {
+      doPunch(ch);
+    } else if (t) {
+      const path = findPath(ch.x, ch.y, t.x + (ch.x < t.x ? -1 : 1) * (t.r + 30), t.y);
+      if (path) ch.job = { kind: "move", path, time: 0, then: "punch tree" };
+    }
+  } else if (text === "eat apple") {
+    const a = nearestFallenApple(ch);
+    if (a && Math.hypot(ch.x - a.x, ch.y - a.y) < 40) {
+      doEat(ch);
+    } else if (a) {
+      const path = findPath(ch.x, ch.y, a.x, a.y);
+      if (path) ch.job = { kind: "move", path, time: 0, then: "eat apple" };
+    }
+  }
+  // "talk" needs no movement - handled purely by the say() bubble
+}
+
+function autopilot(ch, dt) {
+  ch.inputX = 0; ch.inputY = 0;
+  if (!ch.job) return;
+  ch.job.time += dt;
+  if (ch.job.time > (ch.job.kind === "attack" ? 8 : 20)) { ch.job = null; return; }
+  if (ch.job.kind === "attack") {
+    const z = ch.job.target, d = dist(ch, z);
+    if (!zombies.includes(z) || d > 450) { ch.job = null; return; }
+    ch.job.cool -= dt;
+    ch.angle = Math.atan2(z.y - ch.y, z.x - ch.x);
+    if (d > 45) { ch.inputX = (z.x - ch.x) / d; ch.inputY = (z.y - ch.y) / d; }
+    else if (ch.job.cool <= 0) { ch.job.cool = .5; hitZombie(ch); }
+    return;
+  }
+  while (ch.job.path.length && Math.hypot(ch.job.path[0][0] - ch.x, ch.job.path[0][1] - ch.y) < 10) ch.job.path.shift();
+  if (!ch.job.path.length) {
+    if (ch.job.then === "punch tree") doPunch(ch);
+    else if (ch.job.then === "eat apple") doEat(ch);
+    ch.job = null;
+    return;
+  }
+  const [x, y] = ch.job.path[0], d = Math.hypot(x - ch.x, y - ch.y);
+  ch.inputX = (x - ch.x) / d; ch.inputY = (y - ch.y) / d;
+}
+
+function update(ch, dt) {
+  if (ch.dead) return;
+  autopilot(ch, dt);
+  const l = Math.hypot(ch.inputX, ch.inputY);
+  ch.moving = l > .15;
+  if (ch.moving) {
+    const speed = (ch.running ? 260 : 130) * Math.min(1, l);
+    const vx = ch.inputX / l * speed * dt, vy = ch.inputY / l * speed * dt;
+    ch.angle = Math.atan2(vy, vx);
+    if (!blocked(ch.x + vx, ch.y)) ch.x += vx;
+    if (!blocked(ch.x, ch.y + vy)) ch.y += vy;
+    ch.step += speed * dt / 16;
+  }
+  // survival stats drain over time
+  ch.food = Math.max(0, ch.food - dt * 0.6);
+  if (ch.food <= 0) ch.health = Math.max(0, ch.health - dt * 2);
+  else if (ch.food > 60) ch.health = Math.min(100, ch.health + dt * 0.5);
+  if (ch.health <= 0 && !ch.dead) { ch.dead = true; logEvent(ch.name + " has died"); }
+}
+
+for (const t of trees) {
+  // regrow apples over time
+}
+setInterval(() => {
+  for (const t of trees) if (t.apples <= 0 && performance.now() > t.regrowAt) t.apples = 3;
+}, 2000);
+
+// ---------- AI brain (per character) ----------
+async function think(ch) {
+  if (ch.dead) return;
+  if (!ch.ai || ch.busy || ch.job || performance.now() < ch.nextAsk) return;
+  ch.busy = true; ch.calls++; ch.urgent = false;
+  if (ch.calls >= 300) { setAI(ch, false); ch.busy = false; return say(ch, "I need a rest"); }
+  const message = ch.heard; ch.heard = "";
+  const other = chars.find(o => o !== ch);
+  const rules = 'You are a small human-like character in a 2D survival game, trying to survive for as long as possible alongside another AI character. ' +
+    'Reply ONLY with JSON: {"say":"under 12 words, talk naturally to the other character like a real person, can be empty string","command":"one command or empty string"}. ' +
+    'Your goal is the highest score: act to earn rewards and avoid repeating penalties. Every 10 minutes day and night swap; zombies spawn at night and hurt you. ' +
+    'Commands: attack (chase and punch the nearest zombie, 3 hits kill it), flee (run away from the nearest zombie), walk (wander somewhere new), run (wander faster), "punch tree" (hit the nearest tree to knock down an apple), "eat apple" (eat the nearest fallen apple to restore food), talk (say something without moving). ' +
+    'Your food drains over time; if food hits 0 your health drains too; if health hits 0 you die. Eating apples restores food. Talk to the other character like real humans would - react to what they say, ask questions, comment on your surroundings or hunger.';
+  const state = "Your name: " + ch.name +
+    "\nYour position: " + Math.round(ch.x) + "," + Math.round(ch.y) +
+    "\nYour health: " + Math.round(ch.health) + "/100, food: " + Math.round(ch.food) + "/100" +
+    "\nOther character (" + other.name + ") position: " + Math.round(other.x) + "," + Math.round(other.y) +
+    "\nOther character health/food: " + Math.round(other.health) + "/" + Math.round(other.food) +
+    (other.dead ? " (DEAD)" : "") +
+    "\nRecent world events (oldest first, shared memory of what both of you did/said):\n" + (worldLog.join("\n") || "none yet") +
+    "\nTime: " + (night ? "NIGHT" : "DAY") + " " + dayNo + ", " + Math.round(PHASE - clock) + "s until " + (night ? "sunrise" : "night") +
+    "\nNearest zombies: " + (zombies.slice().sort((a, b) => dist(ch, a) - dist(ch, b)).slice(0, 3).map(z => Math.round(dist(ch, z)) + " away").join(", ") || "none") +
+    "\nYour score: " + ch.score + "\nRecent rewards/penalties:\n" + (ch.lessons.join("\n") || "none") +
+    (message ? "\nA human player says to you: " + message : "");
+  try {
+    const res = await fetch(ch.url.trim().replace(/\/(chat)?$/, "") + "/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-password": ch.pass },
+      body: JSON.stringify({ messages: [{ role: "system", content: rules }, { role: "user", content: state }] }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    const found = data.reply.replace(/<think>[\s\S]*?<\/think>/g, "").match(/\{[^{}]*\}/);
+    const answer = JSON.parse(found[0]);
+    if (ch.ai) {
+      if (answer.say) say(ch, answer.say);
+      ch.provider = data.provider;
+      const command = String(answer.command || "").toLowerCase().trim();
+      if (known.includes(command)) startJob(ch, command);
+    }
+  } catch (e) {
+    if (e instanceof TypeError || e instanceof SyntaxError) say(ch, "Bad reply, retrying");
+    else { setAI(ch, false); say(ch, e.message || "AI error", 8); }
+  }
+  ch.busy = false; ch.nextAsk = performance.now() + (ch.urgent ? 500 : 3500);
+}
+setInterval(() => chars.forEach(think), 600);
+
+// ---------- setup popup ----------
+const el = id => document.getElementById(id);
+let setupFor = null;
+function setAI(ch, on) { ch.ai = on; }
+function openSetup(ch) {
+  setupFor = ch;
+  el("setupTitle").textContent = "Connect AI brain - " + ch.name;
+  el("url").value = ch.url; el("pass").value = ch.pass;
+  el("setup").hidden = false;
+}
+el("skip").onclick = () => clock = PHASE; // testing: jump to next day/night
+el("cfg1").onclick = () => openSetup(chars[0]);
+el("cfg2").onclick = () => openSetup(chars[1]);
+el("close").onclick = () => el("setup").hidden = true;
+el("start").onclick = () => {
+  if (!el("url").value || !el("pass").value || !setupFor) return;
+  const ch = setupFor;
+  ch.url = el("url").value; ch.pass = el("pass").value;
+  try { localStorage.setItem("server" + ch.id, ch.url); localStorage.setItem("pass" + ch.id, ch.pass); } catch {}
+  el("setup").hidden = true; ch.calls = 0; ch.nextAsk = 0; setAI(ch, true);
+};
+
+// ---------- drawing ----------
+function oval(x, y, rx, ry, color, a = 0) {
+  g.fillStyle = color; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, 7); g.fill();
+}
+function drawBar(x, y, w, h, pct, color) {
+  g.fillStyle = "#0006"; g.fillRect(x, y, w, h);
+  g.fillStyle = color; g.fillRect(x, y, w * Math.max(0, Math.min(1, pct)), h);
+  g.strokeStyle = "#fff8"; g.lineWidth = 1; g.strokeRect(x, y, w, h);
+}
+function drawChar(ch) {
+  if (ch.dead) { g.globalAlpha = .4; }
+  oval(ch.x + 4, ch.y + 8, 20, 14, "#0004");
+  g.save();
+  g.translate(ch.x, ch.y);
+  g.rotate(ch.angle);
+  const punching = performance.now() < ch.punchUntil;
+  const swing = ch.moving ? Math.sin(ch.step) * 11 : (punching ? 16 : 0);
+  oval(swing, -8, 9, 6, "#3a2c2c"); oval(-swing, 8, 9, 6, "#3a2c2c");
+  oval(-swing * .8, -19, 7, 5, "#f2bd92"); oval(swing * .8, 19, 7, 5, "#f2bd92");
+  oval(0, 0, 13, 19, colors.body[ch.skin]);
+  oval(-11, 0, 7, 12, colors.pack[ch.skin]);
+  oval(3, 0, 12, 12, "#f2bd92");
+  oval(0, 0, 12, 12.5, "#4a2a1c"); oval(7, -3, 7, 5, "#4a2a1c", .5);
+  oval(12, -4, 1.6, 1.6, "#222"); oval(12, 4, 1.6, 1.6, "#222");
   g.restore();
+  g.globalAlpha = 1;
+
+  // stats bars above head
+  const barW = 50, barH = 6;
+  drawBar(ch.x - barW / 2, ch.y - 42, barW, barH, ch.health / 100, "#e8392c");
+  drawBar(ch.x - barW / 2, ch.y - 34, barW, barH, ch.food / 100, "#e8a21a");
+  g.font = "10px system-ui"; g.fillStyle = "#fff"; g.textAlign = "center"; g.fillText(ch.name + (ch.dead ? " (dead)" : ""), ch.x, ch.y - 48);
+
+  // speech bubble
+  if (performance.now() < ch.bubbleUntil && ch.bubble) {
+    g.font = "bold 13px system-ui"; g.textAlign = "center";
+    const w = g.measureText(ch.bubble).width + 18;
+    g.fillStyle = "#fff"; g.beginPath(); g.roundRect(ch.x - w / 2, ch.y - 80, w, 26, 10); g.fill();
+    g.fillStyle = "#222"; g.fillText(ch.bubble, ch.x, ch.y - 62);
+  }
 }
-function stumps(y, down) {
-  for (let i = -1; i <= 1; i++) oval(CX + i * (down ? 6 : 1.4), y + (down ? 4 + i * 2 : 0), down ? 3 : .8, down ? 1 : .8, "#fff3c4", down ? i + .6 : 0);
-}
-//             backlift, contact, follow through (bat angle)
-const arcs = { Defend: [.2, -1.5, -1.6], Drive: [.9, -1.7, -3.9], Cut: [2.2, -1.1, -2.6], Pull: [1, -2, -4.6],
-  Flick: [.6, -1.9, -3.9], Sweep: [1.4, -1.4, -4.2], Loft: [1.3, -1.8, -4.5] };
-const ease = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
-function batAngle() {
-  if (!sw) return .5;
-  const [back, hit, follow] = arcs[sw.name], t = sw.s;
-  if (t < -.16) return .5 + (back - .5) * ease((t + .42) / .26);
-  if (t < 0) return back + (hit - back) * ((t + .16) / .16) ** 2; // speeds up into the ball
-  const u = Math.min(1, t / .3); return hit + (follow - hit) * u * (2 - u); // then slows down
-}
-function draw(dt) {
-  const hit = wasHit && state !== "run";
-  const tz = hit ? Math.min(W, H) / (75 * M) : Math.min(W / (14 * M), (H - 150) / (27 * M));
-  const tx = hit ? (ball.x + CX) / 2 : CX, ty = hit ? (ball.y + CY) / 2 : CY;
-  const k = Math.min(1, dt * 5);
-  zoom += (tz - zoom) * k; cam.x += (tx - cam.x) * k; cam.y += (ty - cam.y) * k;
+
+function draw() {
+  const midX = (chars[0].x + chars[1].x) / 2, midY = (chars[0].y + chars[1].y) / 2;
+  const camX = midX - W / 2, camY = midY - H / 2;
   g.fillStyle = "#3f7f3c"; g.fillRect(0, 0, W, H);
-  g.save(); g.translate(W / 2, H / 2 + 30); g.scale(zoom, zoom); g.translate(-cam.x, -cam.y);
-  oval(CX, CY, R + 30, R + 30, "#5c9c42"); oval(CX, CY, R, R, "#74b852");
-  for (let r = R - 90; r > 100; r -= 160) { g.strokeStyle = "#7fc25c"; g.lineWidth = 80; g.beginPath(); g.arc(CX, CY, r, 0, 7); g.stroke(); }
-  g.strokeStyle = "#fff"; g.lineWidth = 7; g.beginPath(); g.arc(CX, CY, R, 0, 7); g.stroke();
-  g.fillStyle = "#dcbb80"; g.fillRect(CX - 1.525 * M, CY - END - 1.22 * M, 3.05 * M, 2 * END + 2.44 * M);
-  g.fillStyle = "#fff";
-  for (const d of [-1, 1]) {
-    g.fillRect(CX - 1.32 * M, CY + d * END, 2.64 * M, 1);
-    g.fillRect(CX - 1.83 * M, CY + d * (END - 1.22 * M), 3.66 * M, 1);
+  g.save(); g.translate(-camX, -camY);
+  g.fillStyle = "#74b852"; g.fillRect(0, 0, MAP, MAP);
+  g.strokeStyle = "#5c9c42"; g.lineWidth = 3;
+  for (const [x, y] of tufts) { g.beginPath(); g.moveTo(x - 5, y - 6); g.lineTo(x, y); g.lineTo(x + 5, y - 7); g.stroke(); }
+  g.lineCap = g.lineJoin = "round";
+  for (const [w, col] of [[96, "#b9935c"], [82, "#dcbb80"]]) {
+    g.lineWidth = w; g.strokeStyle = col; g.beginPath();
+    g.moveTo(0, 850); g.bezierCurveTo(500, 700, 1000, 1000, 1600, 800);
+    g.moveTo(800, 850); g.quadraticCurveTo(700, 1200, 820, 1600); g.stroke();
   }
-  stumps(CY - END, false); stumps(stumpY, stumpsDown);
-  for (const f of fielders) person(f, Math.atan2(ball.y - f.y, ball.x - f.x), "#2f6fd1");
-  person(keeper, -Math.PI / 2, "#2f6fd1");
-  person(bowler, Math.PI / 2, "#2f6fd1", state === "run" ? Math.abs(Math.sin(bowler.y / 14)) * 5 : 0);
-  const bat = batAngle();
-  person(batter, -Math.PI / 2 - (sw ? (bat - .5) * .18 : 0), "#e8632c"); // shoulders turn with the bat
-  g.save(); g.translate(batter.x + 4, batter.y - 3); g.scale(.55, .55); g.rotate(bat);
-  g.fillStyle = "#b9834a"; g.fillRect(-3.5, 0, 7, 30); g.fillStyle = "#333"; g.fillRect(-2, -8, 4, 9); g.restore();
-  oval(ball.x + ball.z * .15, ball.y + ball.z * .1, 2.6, 2.2, "#0005");
-  oval(ball.x, ball.y - ball.z * .5, 2.8 + ball.z / 60, 2.8 + ball.z / 60, "#c8202a");
+  oval(pond.x, pond.y, pond.rx + 16, pond.ry + 16, "#e6d096");
+  oval(pond.x, pond.y, pond.rx, pond.ry, "#3f9fd1");
+  const t = performance.now() / 900;
+  for (let i = 0; i < 4; i++) oval(pond.x - 90 + i * 60 + Math.sin(t + i) * 10, pond.y - 40 + (i % 2) * 75, 26, 3, "#bfe9ff99");
+  for (const [x, y, col] of flowers) { oval(x, y, 5, 5, col); oval(x, y, 2, 2, "#e8a21a"); }
+  for (const r of rocks) { oval(r.x + 5, r.y + 7, r.r, r.r * .8, "#0003"); oval(r.x, r.y, r.r, r.r * .85, "#8d949c"); oval(r.x - 6, r.y - 7, r.r * .5, r.r * .35, "#b9c0c7"); }
+
+  for (const z of zombies) {
+    oval(z.x + 4, z.y + 8, 19, 13, "#0004");
+    g.save(); g.translate(z.x, z.y); g.rotate(z.angle);
+    oval(17, -12, 11, 4, "#8fbf6a"); oval(17, 12, 11, 4, "#8fbf6a");
+    oval(0, 0, 13, 18, "#4d5a45"); oval(3, 0, 11, 11, "#8fbf6a");
+    oval(10, -4, 2, 2, "#e8392c"); oval(10, 4, 2, 2, "#e8392c");
+    g.restore();
+    drawBar(z.x - 18, z.y - 30, 36, 4, z.hp / 3, "#9be04a");
+  }
+  for (const ch of chars) drawChar(ch);
+
+  for (const a of fallenApples) {
+    oval(a.x + 2, a.y + 3, 7, 4, "#0003");
+    oval(a.x, a.y, 7, 7, "#d92d2d");
+    oval(a.x - 2, a.y - 2, 2.5, 2, "#ffb3a8");
+  }
+  for (const t of trees) {
+    g.globalAlpha = (chars.some(ch => Math.hypot(ch.x - t.x, ch.y - t.y) < t.r + 10)) ? .55 : 1;
+    oval(t.x + 16, t.y + 20, t.r, t.r * .85, "#0003");
+    oval(t.x, t.y, t.r, t.r, t.apples > 0 ? "#2f6b35" : "#5a4a35");
+    oval(t.x - 8, t.y - 10, t.r * .74, t.r * .7, t.apples > 0 ? "#3f8a40" : "#6a5a45");
+    oval(t.x - 16, t.y - 18, t.r * .38, t.r * .33, t.apples > 0 ? "#5aa84c" : "#7a6a55");
+    for (let i = 0; i < t.apples; i++) oval(t.x - t.r * .3 + i * 14, t.y - t.r * .2, 5, 5, "#d92d2d");
+    g.globalAlpha = 1;
+  }
   g.restore();
-}
-// ---- AI brains and scoreboard ----
-let match = null, ai = false;
-let mem = { A: { bat: [], bowl: [] }, B: { bat: [], bowl: [] } };
-try { mem = JSON.parse(localStorage.getItem("memory")) || mem; } catch {}
-function remember(result) {
-  const m = match, bat = m.teams[m.inn].name, bowl = m.teams[1 - m.inn].name;
-  const d = `${type} on ${m.line} line, ${types[type].len} m from stumps`, shot = `${m.call.shot} attack ${m.call.attack}`;
-  mem[bat].bat.push(`${d}; you expected ${m.call.guess}, played ${shot}; timing: ${timed || "no swing"}; ${result}`);
-  mem[bowl].bowl.push(`you bowled ${d}; batter played ${shot}; batter timing: ${timed || "no swing"}; ${result}`);
-  for (const [n, k] of [[bat, "bat"], [bowl, "bowl"]]) mem[n][k] = mem[n][k].slice(-30);
-  try { localStorage.setItem("memory", JSON.stringify(mem)); } catch {}
-}
-function setAI(on) { ai = on; $("open").textContent = on ? "AI on" : "AI off"; $("open").classList.toggle("on", on); }
-const ready = async () => { while (!ai) await wait(500); };
-const $ = id => document.getElementById(id), balls = Object.keys(types), shotNames = Object.keys(shots);
-const any = a => a[Math.random() * a.length | 0], wait = ms => new Promise(r => setTimeout(r, ms));
-
-// your server holds the API keys and picks which one answers
-async function ask(prompt_, fast) {
-  let link = $("server").value.trim();
-  if (!/^https?:/.test(link)) link = "https://" + link;
-  const url = link.replace(/\/+(chat\/?)?$/, "") + "/chat";
-  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 120000);
-  try {
-    const r = await fetch(url, { method: "POST", signal: stop.signal,
-      headers: { "Content-Type": "application/json", "x-password": $("password").value.trim() },
-      body: JSON.stringify({ fast, messages: [{ role: "user", content: prompt_ }] }) }).catch(e => { throw new Error(stop.signal.aborted ? "server took too long" : "cannot reach " + url); });
-    if (r.status === 401) throw new Error("wrong password");
-    if (r.status === 404) throw new Error("wrong link");
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || "error " + r.status);
-    return { list: JSON.parse(d.reply.replace(/<think>[\s\S]*?<\/think>/g, "").match(/\[[\s\S]*\]/)[0]), by: d.provider };
-  } finally { clearTimeout(timer); }
+  g.fillStyle = "rgba(8,14,45," + dark + ")"; g.fillRect(0, 0, W, H);
 }
 
-// one call plans one ball. No built-in brain: if the AI fails, the game waits and asks again
-async function brain(team, prompt_, check) {
-  for (;;) {
-    await ready();
-    team.status = "asking the server…"; board();
-    try {
-      const { list, by } = await ask(prompt_), good = list.filter(check);
-      if (!good.length) throw new Error("unclear answer");
-      team.status = by; if (ai) $("open").textContent = "AI on · " + by;
-      return good[0];
-    } catch (e) {
-      // a bad reply is tried again; a server problem turns the AI off and says why
-      const retry = e instanceof SyntaxError || e.message === "unclear answer";
-      if (!retry) setAI(false);
-      team.status = e.message; board();
-      if (retry) await wait(4000);
-    }
-  }
+function updateMemPanel() {
+  const left = Math.ceil(PHASE - clock);
+  el("mem").textContent = (night ? "🌙 Night " : "☀️ Day ") + dayNo + "  " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") + "\n" + chars.map(ch =>
+    ch.name + " [" + (ch.ai ? ch.provider || "connecting..." : "off") + "] HP:" + Math.round(ch.health) + " Food:" + Math.round(ch.food) + " Score:" + ch.score
+  ).join("\n") + "\n\n" + worldLog.slice(-6).join("\n");
 }
-async function planBall(batting, bowling, situation) {
-  const past = list => list.length ? list.join(" | ") : "nothing yet";
-  // both decide at once, neither sees the other
-  const [d, call] = await Promise.all([brain(bowling, `You are a ruthless, attacking cricket bowler hunting wickets. ${situation} Your notebook of past balls, oldest first, including earlier matches: ${past(mem[bowling.name].bowl)}. First work out which shots and timing mistakes this batter repeats, then set traps: build a pattern and break it, change pace, length and line. Deliveries: ${JSON.stringify(balls)}. Lines: ${JSON.stringify(Object.keys(lines))}. Reply with only a JSON array holding 1 object like [{"ball":"Yorker","line":"off"}].`,
-    x => x && balls.includes(x.ball) && x.line in lines),
-  brain(batting, `You are an aggressive cricket batter who wants to dominate. You cannot see what the bowler will bowl next. ${situation} Your notebook of past balls, oldest first, including earlier matches: ${past(mem[batting.name].bat)}. First work out what you got wrong (early, late, fooled, wrong shot for the line) and what this bowler likes to do, then fix it. Cut and Drive suit the off side; Flick, Pull and Sweep suit the leg side. For the next ball guess the delivery from ${JSON.stringify(balls)}, pick a shot from ${JSON.stringify(shotNames)} and attack 0 (safe), 1 or 2 (big hit). Take risks when you can, but do not throw your wicket away. Reply with only a JSON array holding 1 object like [{"guess":"Yorker","shot":"Flick","attack":1}].`,
-    x => x && balls.includes(x.guess) && shotNames.includes(x.shot) && [0, 1, 2].includes(x.attack))]);
-  return { ball: d.ball, line: d.line, call };
-}
-
-function board() {
-  const m = match, t = m.teams[m.inn];
-  info.innerHTML = `Team ${t.name} ${m.runs}/${m.wkts} (${m.balls / 6 | 0}.${m.balls % 6} of ${m.overs})` + (m.inn ? ` · target ${m.target}` : "") +
-    `<br><small>${m.last}</small><br><small>A: ${m.teams[0].status} · B: ${m.teams[1].status}</small>`;
-}
-function score(result) {
-  const m = match, d = Math.hypot(ball.x - batter.x, ball.y - batter.y) / M;
-  const out = /BOWLED|CAUGHT/.test(result);
-  const runs = out ? 0 : result === "FOUR!" ? 4 : result === "SIX!" ? 6 : !wasHit ? 0 : d < 15 ? 0 : d < 35 ? 1 : d < 50 ? 2 : 3;
-  m.runs += runs; m.wkts += out; m.balls++;
-  remember(out ? "OUT, " + result : runs + " runs");
-  m.history.push(`${type}, ${m.call.shot}, ${out ? "OUT" : runs + " runs"}`);
-  m.last = `${info.textContent} · ${out ? "OUT" : runs + (runs === 1 ? " run" : " runs")}`;
-  board();
-  if (!inningsDone(m)) m.next = fetchBall(); // they think while the reactions show
-  react(`${type} bowled, batter played ${m.call.shot} after expecting ${m.call.guess}, result: ${out ? result : runs + " runs"}. Details: ${m.last}`).then(() => setTimeout(nextBall, 3500));
-}
-// second call: both players are told what happened and say how they feel
-let talk = null, said = [];
-async function react(what) {
-  if (!ai) return;
-  try {
-    const { list } = await Promise.race([
-      ask(`You write what two cricketers say out loud right after a ball, like real stump-mic talk. This ball: ${what} Match: ${match.runs}/${match.wkts}, ${match.overs * 6 - match.balls} balls left${match.inn ? `, ${Math.max(0, match.target - match.runs)} runs needed` : ""}. Recent balls (ball, shot, result): ${match.history.slice(-5).join("; ")}. Already said, do not repeat or reuse the wording: ${said.join(" | ") || "nothing"}. React to what actually happened: the delivery, the shot, the pressure, the last few balls. Use banter, sledging, self-talk, plans or frustration, with no abuse. Never just name a feeling such as "I'm relieved" or "I'm embarrassed". Under 9 words each. Reply with only a JSON array holding one object: [{"batter":"...","bowler":"..."}]. "batter" holds the bat and just faced the ball. "bowler" just threw it.`, true),
-      wait(9000).then(() => { throw new Error("slow"); })
-    ]);
-    talk = [list[0].batter, list[0].bowler].map(t => String(t || "").slice(0, 60));
-    said = said.concat(talk.filter(Boolean)).slice(-8);
-  } catch {} // no reaction this time, the match carries on
-}
-function bubbles() {
-  if (!talk) return;
-  g.font = "700 14px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-  [batter, bowler].forEach((o, i) => {
-    if (!talk[i]) return;
-    const w = Math.min(W - 16, g.measureText(talk[i]).width + 20);
-    const x = Math.max(w / 2 + 8, Math.min(W - w / 2 - 8, W / 2 + (o.x - cam.x) * zoom));
-    let y = Math.max(150, Math.min(H - 90, H / 2 + 30 + (o.y - cam.y) * zoom - 34));
-    if (i && Math.abs(y - Math.max(150, Math.min(H - 90, H / 2 + 30 + (batter.y - cam.y) * zoom - 34))) < 34) y += 36; // keep the two apart
-    g.fillStyle = i ? "#dbe8ff" : "#ffe3d3"; g.fillRect(x - w / 2, y - 15, w, 30);
-    g.fillStyle = "#1d2433"; g.fillText(talk[i], x, y, w - 12);
-  });
-}
-const inningsDone = m => m.balls >= m.overs * 6 || m.wkts >= 10 || (m.inn && m.runs >= m.target);
-function fetchBall() {
-  const m = match, left = m.overs * 6 - m.balls;
-  const situation = `Score ${m.runs}/${m.wkts}, ${left} balls left. This is ball ${m.balls % 6 + 1} of the over.` + (m.inn ? ` Target ${m.target}.` : "");
-  return planBall(m.teams[m.inn], m.teams[1 - m.inn], situation);
-}
-async function nextBall() {
-  await ready();
-  const m = match;
-  if (inningsDone(m)) {
-    if (m.inn) {
-      const res = m.runs >= m.target ? "Team B wins" : m.runs === m.target - 1 ? "Match tied" : "Team A wins";
-      info.innerHTML = `${res}<br><small>A ${m.target - 1} · B ${m.runs}/${m.wkts}</small>`;
-      m.done = true; setAI(false); return;
-    }
-    Object.assign(m, { inn: 1, target: m.runs + 1, runs: 0, wkts: 0, balls: 0, history: [], next: null, last: "Innings break" });
-    board(); await wait(2500);
-  }
-  if (!m.next) m.next = fetchBall();
-  m.last = "Waiting for the AI…"; board();
-  Object.assign(m, await m.next); m.next = null; talk = null; bowl(); board();
-}
-
-function startMatch() {
-  const teams = ["A", "B"].map(name => ({ name, status: "connecting" }));
-  match = { teams, overs: OVERS, inn: 0, runs: 0, wkts: 0, balls: 0, target: 0, history: [], next: null, last: "" };
-  said = []; state = "ready"; nextBall();
-}
-for (const id of ["server"]) try { $(id).value = localStorage.getItem(id) || ""; } catch {}
-$("open").onclick = () => { if (ai) setAI(false); else $("panel").hidden = false; };
-$("close").onclick = () => { $("panel").hidden = true; };
-$("save").onclick = () => {
-  if (!$("server").value.trim() || !$("password").value.trim()) return;
-  try { localStorage.setItem("server", $("server").value.trim()); } catch {}
-  $("panel").hidden = true; setAI(true);
-  if (!match || match.done) startMatch(); // otherwise the paused match carries on
-};
 
 let last = performance.now();
 requestAnimationFrame(function loop(now) {
   const dt = Math.min(.05, (now - last) / 1000); last = now;
-  for (let i = 0; i < 4; i++) update(dt / 4);
-  draw(dt); bubbles(); requestAnimationFrame(loop);
+  updateWorld(dt);
+  for (const ch of chars) update(ch, dt);
+  draw();
+  updateMemPanel();
+  requestAnimationFrame(loop);
 });
 </script>
