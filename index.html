@@ -1,344 +1,316 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
-<title>Little World</title>
+<title>AI Cricket</title>
 <style>
-html,body{margin:0;height:100%;overflow:hidden;background:#6fae4e;touch-action:none;font-family:system-ui,sans-serif;user-select:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#3f7f3c;font-family:system-ui,sans-serif;user-select:none;touch-action:none}
 canvas{display:block}
-.btn{position:fixed;width:76px;height:76px;border-radius:50%;border:3px solid #fff;background:#2d3b55cc;color:#fff;font-size:16px;font-weight:700;touch-action:none}
-#jump{right:22px;bottom:calc(34px + env(safe-area-inset-bottom))}
-#run{right:112px;bottom:calc(22px + env(safe-area-inset-bottom))}
-#grab{right:22px;bottom:calc(122px + env(safe-area-inset-bottom))}
-#tasks{position:fixed;left:10px;top:calc(10px + env(safe-area-inset-top));background:#2d3b55dd;color:#fff;padding:10px 14px;border-radius:12px;font-size:14px;line-height:1.6;pointer-events:none;white-space:pre-line}
-#bar{position:fixed;left:10px;right:10px;top:calc(126px + env(safe-area-inset-top));display:flex;gap:6px}
-#cmd{flex:1;min-width:0;padding:10px;border-radius:10px;border:2px solid #2d3b55;font-size:16px}
-#go{border:0;border-radius:10px;background:#2d3b55;color:#fff;padding:0 16px;font-weight:700}
-#mem{position:fixed;left:10px;top:calc(176px + env(safe-area-inset-top));color:#fff;text-shadow:0 1px 3px #000;font-size:13px;white-space:pre-line;pointer-events:none}
-#ai{border:0;border-radius:10px;background:#777;color:#fff;padding:0 12px;font-weight:700}
-#ai.on{background:#e8632c}
-#setup{position:fixed;inset:auto 20px;top:30%;background:#2d3b55;color:#fff;padding:16px;border-radius:14px;z-index:2}
-#setup input{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:10px;font-size:16px;border-radius:8px;border:0}
-#setup button{padding:10px 16px;border:0;border-radius:8px;font-weight:700}
-#run.on{background:#e8632c}
+#info{position:fixed;left:10px;right:10px;top:calc(10px + env(safe-area-inset-top));background:#2d3b55dd;color:#fff;padding:10px;border-radius:12px;text-align:center;font-weight:700}
+#open{position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));padding:10px 14px;border:2px solid #fff;border-radius:20px;background:#2d3b55;color:#fff;font-weight:700}
+#panel{position:fixed;left:12px;right:12px;bottom:calc(64px + env(safe-area-inset-bottom));background:#2d3b55;padding:14px;border-radius:14px;display:grid;gap:10px}
+#open.on{background:#e8632c}
+#panel[hidden]{display:none}
+#panel input,#panel button{padding:12px;border-radius:8px;border:0;font-size:16px;user-select:text}
+#panel button{background:#e8632c;color:#fff;font-weight:700}
 </style>
 <canvas id="c"></canvas>
-<div id="tasks"></div>
-<div id="bar"><input id="cmd" placeholder="go ball, pick up, go basket, drop" autocomplete="off"><button id="go">Go</button><button id="ai">AI off</button></div>
-<div id="setup" hidden>Connect the AI brain<input id="url" placeholder="https://your-server.onrender.com"><input id="pass" type="password" placeholder="Server password"><button id="start">Start AI</button> <button id="close">Cancel</button></div>
-<div id="mem"></div>
-<button class="btn" id="grab">Pick up</button>
-<button class="btn" id="run">Run</button>
-<button class="btn" id="jump">Jump</button>
+<div id="info">Tap AI off to connect your server</div>
+<button id="open">AI off</button>
+<div id="panel" hidden>
+<input id="server" type="url" placeholder="https://your-server.onrender.com">
+<input id="password" type="password" placeholder="Server password">
+<button id="save">Start AI</button>
+<button id="close">Cancel</button>
+</div>
 <script>
-const c = document.getElementById("c"), g = c.getContext("2d");
+const OVERS = 2;
+const c = document.getElementById("c"), g = c.getContext("2d"), info = document.getElementById("info");
 let W, H;
 function size() {
   const d = devicePixelRatio || 1;
-  W = innerWidth; H = innerHeight;
-  c.width = W * d; c.height = H * d;
-  c.style.width = W + "px"; c.style.height = H + "px";
-  g.setTransform(d, 0, 0, d, 0, 0);
+  W = innerWidth; H = innerHeight; c.width = W * d; c.height = H * d;
+  c.style.width = W + "px"; c.style.height = H + "px"; g.setTransform(d, 0, 0, d, 0, 0);
 }
 addEventListener("resize", size); size();
 
-const MAP = 1600;
-let seed = 7;
-const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-const pond = { x: 1130, y: 520, rx: 190, ry: 130 };
-const trees = [[300,300],[470,220],[240,620],[1350,260],[1420,900],[1250,1300],[380,1250],[560,1380],[900,240],[200,1000],[1050,1050]].map(([x,y]) => ({ x, y, r: 46 + rand() * 18 }));
-const rocks = [[650,520],[980,900],[520,960],[1300,700]].map(([x,y]) => ({ x, y, r: 24 }));
-const tufts = Array.from({ length: 700 }, () => [rand() * MAP, rand() * MAP]);
-const flowers = Array.from({ length: 120 }, () => [rand() * MAP, rand() * MAP, ["#fff", "#ffd83d", "#ff7aa8"][rand() * 3 | 0]]);
-
-const p = { x: 800, y: 800, angle: Math.PI / 2, step: 0, z: 0, vz: 0, moving: false };
-const input = { x: 0, y: 0, run: false };
-const keys = {};
-let stick = null;
-
-const ball = { x: 620, y: 780, held: false };
-const basket = { x: 1000, y: 980, r: 34 };
-const flag = { x: 1450, y: 760 };
-const log = { x: 520, y: 815, w: 26, h: 150 };
-const done = [false, false, false];
-const names = ["Put the ball in the basket", "Run to the flag", "Jump over the log"];
-let logSide = 0;
-const taskBox = document.getElementById("tasks"), grabBtn = document.getElementById("grab");
-function showTasks() {
-  taskBox.textContent = names.map((n, i) => (done[i] ? "✅ " : "⬜ ") + n).join("\n") + (done.every(Boolean) ? "\nAll tasks done!" : "");
-}
-function finish(i) { if (!done[i]) { done[i] = true; showTasks(); note("task complete: " + names[i]); } }
-function grab() {
-  if (ball.held) {
-    ball.held = false;
-    ball.x = p.x + Math.cos(p.angle) * 26; ball.y = p.y + Math.sin(p.angle) * 26;
-    if (blocked(ball.x, ball.y)) { ball.x = p.x; ball.y = p.y; }
-    if (Math.hypot(ball.x - basket.x, ball.y - basket.y) < basket.r + 14) { ball.x = basket.x; ball.y = basket.y; finish(0); }
-  } else if (p.z === 0 && Math.hypot(p.x - ball.x, p.y - ball.y) < 45) ball.held = true;
-  grabBtn.textContent = ball.held ? "Drop" : "Pick up";
-}
-function myGrab() { const was = ball.held; grab(); if (ball.held !== was) note("player made you " + (was ? "drop" : "pick up")); }
-function myJump() { if (p.z === 0) { jump(); note("player made you jump"); } }
-grabBtn.onpointerdown = myGrab;
-addEventListener("keydown", e => { if (e.code === "KeyE" && !e.repeat && e.target.id !== "cmd") myGrab(); });
-showTasks();
-function jump() { if (p.z === 0) p.vz = 330; }
-addEventListener("keydown", e => { if (e.target.id === "cmd") return; keys[e.code] = true; if (e.code === "Space") { e.preventDefault(); if (!e.repeat) myJump(); } });
-addEventListener("keyup", e => keys[e.code] = false);
-document.getElementById("jump").onpointerdown = myJump;
-const runBtn = document.getElementById("run");
-runBtn.onpointerdown = () => { input.run = !input.run; runBtn.classList.toggle("on", input.run); };
-
-c.onpointerdown = e => { if (!stick) { stick = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }; c.setPointerCapture(e.pointerId); } };
-c.onpointermove = e => {
-  if (!stick || e.pointerId !== stick.id) return;
-  let dx = e.clientX - stick.x, dy = e.clientY - stick.y;
-  const l = Math.hypot(dx, dy);
-  if (l > 55) { dx *= 55 / l; dy *= 55 / l; }
-  stick.dx = dx; stick.dy = dy;
+// real sizes: M pixels = 1 metre. Pitch 20.12 m x 3.05 m, stumps 71 cm, crease 1.22 m, boundary 65 m
+const M = 13, CX = 1000, CY = 1000, R = 65 * M, G = 9.81 * M, DRAG = .006 / M;
+const END = 10.06 * M, stumpY = CY + END, batY = stumpY - 1.22 * M, relY = CY - END + 1.22 * M;
+// km/h, length = metres from the batter's stumps to the bounce, swing = sideways m/s², turn = m/s off the pitch
+const types = {
+  "Good length": { kmh: 135, len: 7 }, "Yorker": { kmh: 142, len: 1.3 }, "Bouncer": { kmh: 138, len: 11 },
+  "Outswing": { kmh: 132, len: 5.5, swing: 3.5 }, "Inswing": { kmh: 132, len: 5.5, swing: -3.5 },
+  "Slower ball": { kmh: 105, len: 6 }, "Off spin": { kmh: 85, len: 4.5, turn: -2.6 }
 };
-c.onpointerup = c.onpointercancel = e => { if (stick && e.pointerId === stick.id) stick = null; };
+const home = [[-20,18],[22,16],[-45,0],[48,-3],[-33,-35],[35,-37],[-14,-55],[18,45],[-30,48]].map(([x,y]) => [CX + x * M, CY + y * M]);
+const fielders = home.map(([x,y]) => ({ x, y }));
+const bowler = { x: CX + 9, y: relY - 190 }, batter = { x: CX - 9, y: batY }, keeper = { x: CX, y: stumpY + 6 * M };
+const ball = { x: bowler.x, y: bowler.y, z: 40, vx: 0, vy: 0, vz: 0 };
+// angle: -90 straight, 0 square off side, 180 square leg
+const shots = {
+  Defend: { angle: -90, power: 7, loft: 0 }, Drive: { angle: -62, power: 33, loft: 1 },
+  Cut: { angle: 5, power: 30, loft: 0 }, Pull: { angle: -172, power: 31, loft: 8 },
+  Flick: { angle: -138, power: 29, loft: 1 }, Sweep: { angle: 155, power: 27, loft: 0 },
+  Loft: { angle: -90, power: 27, loft: 17 }
+};
+// how well each shot suits each ball (0 to 1), in the order of the shots above
+const fit = {
+  "Good length": [1, .8, .4, .2, .6, .3, .5], "Yorker": [.9, .4, .1, .1, .8, .1, .2],
+  "Bouncer": [.6, .1, .7, 1, .2, .1, .3], "Outswing": [.9, .8, .6, .2, .3, .1, .3],
+  "Inswing": [.9, .6, .2, .3, .8, .2, .3], "Slower ball": [.7, .6, .5, .6, .6, .7, .9],
+  "Off spin": [.8, .6, .4, .5, .7, .9, .8]
+};
+let plan = null, note = "";
+let state = "ready", type, wasHit, bounced, stumpsDown = false, zoom = 1, cam = { x: CX, y: CY };
 
-function blocked(x, y) {
-  if (x < 30 || y < 30 || x > MAP - 30 || y > MAP - 30) return true;
-  if (((x - pond.x) / (pond.rx + 12)) ** 2 + ((y - pond.y) / (pond.ry + 12)) ** 2 < 1) return true;
-  if (trees.some(t => Math.hypot(x - t.x, y - t.y) < t.r * .45 + 14)) return true;
-  // rocks and the log can be jumped over
-  if (p.z < 14 && Math.abs(x - log.x) < log.w / 2 + 10 && Math.abs(y - log.y) < log.h / 2 + 8) return true;
-  return p.z < 20 && rocks.some(r => Math.hypot(x - r.x, y - r.y) < r.r + 10);
+function bowl() {
+  if (state !== "ready" && state !== "over") return;
+  fielders.forEach((f, i) => { f.x = home[i][0]; f.y = home[i][1]; });
+  bowler.y = relY - 190; stumpsDown = false; sw = null; wasHit = bounced = false; plan = null; note = "";
+  type = match.ball;
+  state = "run"; info.textContent = "Running in...";
 }
-
+const noise = () => Math.random() + Math.random() - 1;
+function makePlan({ guess, shot, attack }) {
+  const suits = fit[type][Object.keys(shots).indexOf(shot)];
+  // fooled by pace: expecting a faster ball makes the swing early, a slower one makes it late
+  const fooled = (1 / types[type].kmh - 1 / types[guess].kmh) * 18 * 25;
+  const err = Math.max(-.25, Math.min(.25, fooled + (guess === type ? 0 : noise() * .09) + noise() * (.025 + (1 - suits) * .09 + attack * .012)));
+  return { name: shot, guess, attack, err };
+}
+// swing clock: s = 0 is the moment the bat reaches the hitting point
+let sw = null, step = 0;
+function startSwing(name, s) { sw = { name, s }; }
+function release() {
+  const t = types[type], speed = t.kmh / 3.6 * M, jitter = () => Math.random() - .5;
+  Object.assign(ball, { x: bowler.x, y: relY, z: 2.2 * M });
+  const by = stumpY - (t.len + jitter() * .6) * M, time = (by - relY) / speed;
+  const acc = (t.swing || 0) * M, aim = CX + jitter() * .2 * M - (t.turn || 0) * M * .1;
+  ball.vy = speed; ball.vx = (aim - ball.x) / time - acc * time / 2; ball.acc = acc; ball.turn = (t.turn || 0) * M;
+  ball.vz = (G * time * time / 2 - ball.z) / time; // lands exactly on the chosen length
+  state = "live"; info.textContent = type + " · " + t.kmh + " km/h";
+  plan = makePlan(match.call); startSwing(plan.name, plan.err - (batY - relY) / speed);
+}
+function end(text) { state = "over"; info.textContent = (note || type) + " · " + text; score(text); }
+function contact() {
+  const { name, err, attack, guess } = plan, shot = shots[name], off = Math.abs(err);
+  const timing = off < .04 ? "Perfect" : off < .09 ? "Good" : off < .16 ? "Edge" : err > 0 ? "Too early" : "Too late";
+  note = name + " · " + timing + (guess && guess !== type ? " · fooled" : ""); plan = null;
+  if (off >= .16) { info.textContent = note; return; } // missed, the ball carries on
+  wasHit = true; bounced = false;
+  let angle = shot.angle - err * 300, power = shot.power * M * (off < .04 ? 1 : .72) * [.8, 1, 1.12][attack], loft = shot.loft * M * (attack === 2 && name !== "Loft" ? 1.6 : 1) + (attack === 2 && !shot.loft ? 9 * M : 0);
+  if (timing === "Edge") { angle = 90 + (err > 0 ? 18 : -18) + (Math.random() * 24 - 12); power = (14 + Math.random() * 9) * M; loft = Math.random() * 9 * M; }
+  if (attack === 2 && off > .02 && timing !== "Edge") power *= .78; // only a clean strike clears the rope
+  const a = angle * Math.PI / 180;
+  ball.vx = Math.cos(a) * power; ball.vy = Math.sin(a) * power;
+  ball.z = Math.max(ball.z, 6); ball.vz = loft || -2 * M;
+  info.textContent = note;
+}
+function toward(o, x, y, step) {
+  const d = Math.hypot(x - o.x, y - o.y);
+  if (d > step) { o.x += (x - o.x) / d * step; o.y += (y - o.y) / d * step; } else { o.x = x; o.y = y; }
+}
 function update(dt) {
-  input.x = stick ? stick.dx / 55 : ((keys.KeyD || keys.ArrowRight) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft) ? 1 : 0);
-  input.y = stick ? stick.dy / 55 : ((keys.KeyS || keys.ArrowDown) ? 1 : 0) - ((keys.KeyW || keys.ArrowUp) ? 1 : 0);
-  if (input.x || input.y) { if (job) note(job.text + ": stopped, player took over"); queue = []; job = null; } // you take over
-  else autopilot(dt);
-  const l = Math.hypot(input.x, input.y);
-  p.moving = l > .15;
-  if (p.moving) {
-    const speed = (input.run || keys.ShiftLeft || job?.run ? 270 : 140) * Math.min(1, l);
-    const vx = input.x / l * speed * dt, vy = input.y / l * speed * dt;
-    p.angle = Math.atan2(vy, vx);
-    if (!blocked(p.x + vx, p.y)) p.x += vx;
-    if (!blocked(p.x, p.y + vy)) p.y += vy;
-    p.step += speed * dt / 16;
+  if (sw) sw.s += dt;
+  const t = types[type], want = !sw ? 0 : ["Cut", "Pull"].includes(sw.name) || (t && t.len > 8) ? .6 * M : -.9 * M;
+  step += (want - step) * Math.min(1, dt * 9); batter.y = batY + step; // front or back foot, eased
+  if (state === "run") {
+    bowler.y += 6 * M * dt; ball.x = bowler.x; ball.y = bowler.y; ball.z = 40;
+    if (bowler.y >= relY) release();
+    return;
   }
-  if (p.z > 0 || p.vz > 0) {
-    p.z += p.vz * dt; p.vz -= 900 * dt;
-    if (p.z <= 0) {
-      p.z = p.vz = 0;
-      const r = rocks.find(r => Math.hypot(p.x - r.x, p.y - r.y) < r.r + 10);
-      if (r) { // landed on a rock: slide off
-        const a = Math.atan2(p.y - r.y, p.x - r.x);
-        p.x = r.x + Math.cos(a) * (r.r + 11); p.y = r.y + Math.sin(a) * (r.r + 11);
-      }
-    }
+  if (state !== "live") return;
+  const oldY = ball.y;
+  if (!wasHit && !bounced) ball.vx += ball.acc * dt;
+  if (wasHit) { const drag = Math.max(0, 1 - DRAG * Math.hypot(ball.vx, ball.vy, ball.vz) * dt); ball.vx *= drag; ball.vy *= drag; ball.vz *= drag; }
+  ball.x += ball.vx * dt; ball.y += ball.vy * dt; ball.z += ball.vz * dt; ball.vz -= G * dt;
+  if (ball.z <= 0) {
+    ball.z = 0;
+    if (ball.vz < -M) { ball.vz *= -.55; ball.vx *= .88; ball.vy *= .88; } else ball.vz = 0;
+    if (!wasHit && !bounced) ball.vx += ball.turn; // spin grips the pitch
+    bounced = true;
   }
+  if (ball.z === 0 && ball.vz === 0) { const k = Math.pow(.5, dt); ball.vx *= k; ball.vy *= k; }
+  if (!wasHit) {
+    if (plan && oldY < batY && ball.y >= batY) { contact(); if (wasHit) return; }
+    if (oldY < stumpY && ball.y >= stumpY && Math.abs(ball.x - CX) < .15 * M && ball.z < .73 * M) { stumpsDown = true; return end("BOWLED!"); }
+    if (ball.y >= keeper.y) { ball.y = keeper.y; return end(note ? "keeper takes it" : "left alone"); }
+    return;
+  }
+  if (Math.hypot(ball.x - CX, ball.y - CY) > R) return end(bounced ? "FOUR!" : "SIX!");
+  if (!bounced && ball.y > batY + 2 * M && Math.hypot(ball.x - keeper.x, ball.y - keeper.y) < 2 * M && ball.z < 2.4 * M) return end("CAUGHT behind!");
+  let near = fielders[0];
+  for (const f of fielders) if (Math.hypot(f.x - ball.x, f.y - ball.y) < Math.hypot(near.x - ball.x, near.y - ball.y)) near = f;
+  toward(near, ball.x, ball.y, 6.5 * M * dt);
+  if (Math.hypot(near.x - ball.x, near.y - ball.y) < 1.2 * M && ball.z < 2.4 * M && Math.hypot(ball.x - batter.x, ball.y - batter.y) > 60) return end(bounced ? "Fielded" : "CAUGHT!");
+  if (Math.hypot(ball.vx, ball.vy) < .6 * M && ball.z === 0) end("Ball stopped");
 }
 
-function checkTasks() {
-  if (Math.hypot(p.x - flag.x, p.y - flag.y) < 45 && p.moving && (input.run || keys.ShiftLeft || job?.run)) finish(1);
-  const nearLog = Math.abs(p.y - log.y) < log.h / 2 + 8;
-  const side = p.x < log.x - log.w / 2 - 8 ? -1 : p.x > log.x + log.w / 2 + 8 ? 1 : 0;
-  if (!nearLog) logSide = 0;
-  else if (side) { if (logSide && side !== logSide) finish(2); logSide = side; }
-}
-
-// ---------- commands ----------
-let queue = [], job = null;
-const memory = []; // last 20 actions only
-function remember(text, ok) { if (!ok) queue = []; note(text + (ok ? ": done" : ": failed")); }
-function note(line) {
-  memory.push(line);
-  if (memory.length > 20) memory.shift();
-  document.getElementById("mem").textContent = memory.slice(-4).join("\n");
-}
-function findPath(tx, ty) {
-  const C = 20, N = MAP / C, at = i => [(i % N) * C + 10, (i / N | 0) * C + 10];
-  const cell = (x, y) => (y / C | 0) * N + (x / C | 0);
-  const start = cell(p.x, p.y), from = new Map([[start, null]]), open = [start];
-  for (let k = 0; k < open.length; k++) {
-    const i = open[k], [x, y] = at(i);
-    if (Math.hypot(x - tx, y - ty) <= 20) {
-      const path = [];
-      for (let j = i; j !== start; j = from.get(j)) path.unshift(at(j));
-      return path;
-    }
-    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) {
-      const nx = x + dx * C, ny = y + dy * C;
-      if (blocked(nx, ny) || (dx && dy && (blocked(nx, y) || blocked(x, ny)))) continue;
-      const n = cell(nx, ny);
-      if (!from.has(n)) { from.set(n, i); open.push(n); }
-    }
-  }
-  return null;
-}
-function startJob(text) {
-  const places = { "go ball": ball, "go basket": basket, "go flag": flag, "run flag": flag, "go log": { x: log.x - 40, y: log.y } };
-  if (places[text]) {
-    const path = findPath(places[text].x, places[text].y);
-    if (!path) return remember(text, false);
-    job = { text, path, run: text === "run flag", time: 0 };
-  } else if (text === "jump log") {
-    const side = p.x < log.x ? -1 : 1;
-    const path = findPath(log.x + side * 40, log.y);
-    if (!path) return remember(text, false);
-    job = { text, path, leap: [log.x - side * 40, log.y], time: 0 };
-  } else if (text === "pick up" || text === "drop") {
-    const want = text === "pick up";
-    if (ball.held === want) return remember(text, false);
-    grab(); remember(text, ball.held === want);
-  } else if (text === "jump") { jump(); remember(text, true); }
-  else remember(text + " (unknown)", false);
-}
-function endJob(ok) { remember(job.text, ok); job = null; }
-function autopilot(dt) {
-  if (!job) { if (queue.length && p.z === 0) startJob(queue.shift()); return; }
-  job.time += dt;
-  if (job.time > 30) return endJob(false);
-  while (job.path.length && Math.hypot(job.path[0][0] - p.x, job.path[0][1] - p.y) < 10) job.path.shift();
-  if (!job.path.length) {
-    if (job.leap) { job.path = [job.leap]; job.leap = null; jump(); }
-    else if (p.z === 0) return endJob(true);
-    else return;
-  }
-  const [x, y] = job.path[0], d = Math.hypot(x - p.x, y - p.y);
-  input.x = (x - p.x) / d; input.y = (y - p.y) / d;
-}
-// ---------- AI brain ----------
-const el = id => document.getElementById(id);
-const known = ["go ball", "go basket", "go flag", "run flag", "go log", "jump log", "pick up", "drop", "jump"];
-let ai = false, busy = false, calls = 0, nextAsk = 0, heard = "", bubble = "", bubbleUntil = 0;
-try { el("url").value = localStorage.getItem("server") || ""; } catch {}
-function say(text, seconds = 5) { bubble = String(text).slice(0, 60); bubbleUntil = performance.now() + seconds * 1000; }
-function setAI(on) { ai = on; el("ai").textContent = on ? "AI on" : "AI off"; el("ai").classList.toggle("on", on); }
-el("ai").onclick = () => { if (ai) { setAI(false); queue = []; job = null; } else el("setup").hidden = false; };
-el("close").onclick = () => el("setup").hidden = true;
-el("start").onclick = () => {
-  if (!el("url").value || !el("pass").value) return;
-  try { localStorage.setItem("server", el("url").value); } catch {}
-  el("setup").hidden = true; calls = 0; nextAsk = 0; setAI(true);
-};
-async function think() {
-  if (!ai || busy || job || queue.length || p.z > 0 || performance.now() < nextAsk) return;
-  if (done.every(Boolean) && !heard) return;
-  if (calls >= 60) { setAI(false); return say("I need a rest (60 requests used)"); }
-  busy = true; calls++;
-  const message = heard; heard = "";
-  const rules = 'You are a small character in a 2D game. Reply ONLY with JSON: {"say":"under 8 words","commands":["command", "command"]}. Commands: ' + known.join(", ") +
-    '. Tasks: ball in basket = go ball, pick up, go basket, drop. Flag = run flag. Log = jump log. Give up to 4 commands in order.';
-  const state = "Tasks left: " + (names.filter((n, i) => !done[i]).join("; ") || "none") +
-    "\nHolding ball: " + (ball.held ? "yes" : "no") +
-    "\nNear ball: " + (Math.hypot(p.x - ball.x, p.y - ball.y) < 45 ? "yes" : "no") +
-    "\nNear basket: " + (Math.hypot(p.x - basket.x, p.y - basket.y) < 45 ? "yes" : "no") +
-    "\nLast actions (oldest first):\n" + (memory.join("\n") || "none") +
-    (message ? "\nThe player says: " + message : "");
-  try {
-    const res = await fetch(el("url").value.trim().replace(/\/(chat)?$/, "") + "/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-password": el("pass").value },
-      body: JSON.stringify({ fast: true, messages: [{ role: "system", content: rules }, { role: "user", content: state }] }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-    const found = data.reply.replace(/<think>[\s\S]*?<\/think>/g, "").match(/\{[^{}]*\}/);
-    const answer = JSON.parse(found[0]);
-    if (ai) {
-      say(answer.say || "...");
-      el("ai").textContent = data.provider + (data.ms ? " " + (data.ms / 1000).toFixed(1) + "s" : "");
-      const list = Array.isArray(answer.commands) ? answer.commands : [answer.command];
-      if (!heard) queue.push(...list.map(x => String(x).toLowerCase().trim()).filter(x => known.includes(x)).slice(0, 4));
-    }
-  } catch (e) {
-    if (e instanceof TypeError || e instanceof SyntaxError) say("Bad reply, trying again");
-    else { setAI(false); say(e.message || "AI error", 8); }
-  }
-  busy = false; nextAsk = heard ? 0 : performance.now() + 1000;
-}
-setInterval(think, 500);
-function send() {
-  const box = document.getElementById("cmd");
-  const parts = box.value.toLowerCase().split(",").map(t => t.trim()).filter(Boolean);
-  if (ai && !parts.every(t => known.includes(t))) { heard = box.value.slice(0, 100); nextAsk = 0; queue = []; job = null; note("player said: " + heard.slice(0, 40)); }
-  else queue.push(...parts);
-  box.value = ""; box.blur();
-}
-document.getElementById("go").onclick = send;
-document.getElementById("cmd").onkeydown = e => { if (e.key === "Enter") send(); };
-
-function oval(x, y, rx, ry, color, a = 0) {
-  g.fillStyle = color; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, 7); g.fill();
-}
-
-function drawPlayer() {
-  oval(p.x + 4, p.y + 8, 20 - p.z / 8, 14 - p.z / 12, "#0004");
-  g.save();
-  g.translate(p.x, p.y - p.z);
-  const s = 1 + p.z / 220;
-  g.scale(s, s);
-  g.rotate(p.angle);
-  const swing = p.moving && p.z === 0 ? Math.sin(p.step) * 11 : 0;
-  oval(swing, -8, 9, 6, "#3a2c2c"); oval(-swing, 8, 9, 6, "#3a2c2c");
-  oval(-swing * .8, -19, 7, 5, "#f2bd92"); oval(swing * .8, 19, 7, 5, "#f2bd92");
-  oval(0, 0, 13, 19, "#e8632c");
-  oval(-11, 0, 7, 12, "#2d3b55"); // backpack
-  oval(3, 0, 12, 12, "#f2bd92");
-  oval(0, 0, 12, 12.5, "#4a2a1c"); oval(7, -3, 7, 5, "#4a2a1c", .5);
-  oval(12, -4, 1.6, 1.6, "#222"); oval(12, 4, 1.6, 1.6, "#222");
+function oval(x, y, rx, ry, color, a = 0) { g.fillStyle = color; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, 7); g.fill(); }
+function person(o, angle, shirt, z = 0) {
+  oval(o.x + 2, o.y + 4, 9, 6, "#0004");
+  g.save(); g.translate(o.x, o.y - z); g.scale(.55, .55); g.rotate(angle);
+  oval(0, -7, 8, 5, "#3a2c2c"); oval(0, 7, 8, 5, "#3a2c2c");
+  oval(0, -17, 6, 5, "#f2bd92"); oval(0, 17, 6, 5, "#f2bd92");
+  oval(0, 0, 11, 17, shirt); oval(2, 0, 10, 10, "#f2bd92"); oval(0, 0, 10, 10.5, "#4a2a1c");
   g.restore();
 }
-
-function draw() {
-  const camX = p.x - W / 2, camY = p.y - H / 2;
+function stumps(y, down) {
+  for (let i = -1; i <= 1; i++) oval(CX + i * (down ? 6 : 1.4), y + (down ? 4 + i * 2 : 0), down ? 3 : .8, down ? 1 : .8, "#fff3c4", down ? i + .6 : 0);
+}
+//             backlift, contact, follow through (bat angle)
+const arcs = { Defend: [.2, -1.5, -1.6], Drive: [.9, -1.7, -3.9], Cut: [2.2, -1.1, -2.6], Pull: [1, -2, -4.6],
+  Flick: [.6, -1.9, -3.9], Sweep: [1.4, -1.4, -4.2], Loft: [1.3, -1.8, -4.5] };
+const ease = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+function batAngle() {
+  if (!sw) return .5;
+  const [back, hit, follow] = arcs[sw.name], t = sw.s;
+  if (t < -.16) return .5 + (back - .5) * ease((t + .42) / .26);
+  if (t < 0) return back + (hit - back) * ((t + .16) / .16) ** 2; // speeds up into the ball
+  const u = Math.min(1, t / .3); return hit + (follow - hit) * u * (2 - u); // then slows down
+}
+function draw(dt) {
+  const hit = wasHit && state !== "run";
+  const tz = hit ? Math.min(W, H) / (75 * M) : Math.min(W / (14 * M), (H - 150) / (27 * M));
+  const tx = hit ? (ball.x + CX) / 2 : CX, ty = hit ? (ball.y + CY) / 2 : CY;
+  const k = Math.min(1, dt * 5);
+  zoom += (tz - zoom) * k; cam.x += (tx - cam.x) * k; cam.y += (ty - cam.y) * k;
   g.fillStyle = "#3f7f3c"; g.fillRect(0, 0, W, H);
-  g.save(); g.translate(-camX, -camY);
-  g.fillStyle = "#74b852"; g.fillRect(0, 0, MAP, MAP);
-  g.strokeStyle = "#5c9c42"; g.lineWidth = 3;
-  for (const [x, y] of tufts) { g.beginPath(); g.moveTo(x - 5, y - 6); g.lineTo(x, y); g.lineTo(x + 5, y - 7); g.stroke(); }
-  g.lineCap = g.lineJoin = "round";
-  for (const [w, col] of [[96, "#b9935c"], [82, "#dcbb80"]]) {
-    g.lineWidth = w; g.strokeStyle = col; g.beginPath();
-    g.moveTo(0, 850); g.bezierCurveTo(500, 700, 1000, 1000, 1600, 800);
-    g.moveTo(800, 850); g.quadraticCurveTo(700, 1200, 820, 1600); g.stroke();
+  g.save(); g.translate(W / 2, H / 2 + 30); g.scale(zoom, zoom); g.translate(-cam.x, -cam.y);
+  oval(CX, CY, R + 30, R + 30, "#5c9c42"); oval(CX, CY, R, R, "#74b852");
+  for (let r = R - 90; r > 100; r -= 160) { g.strokeStyle = "#7fc25c"; g.lineWidth = 80; g.beginPath(); g.arc(CX, CY, r, 0, 7); g.stroke(); }
+  g.strokeStyle = "#fff"; g.lineWidth = 7; g.beginPath(); g.arc(CX, CY, R, 0, 7); g.stroke();
+  g.fillStyle = "#dcbb80"; g.fillRect(CX - 1.525 * M, CY - END - 1.22 * M, 3.05 * M, 2 * END + 2.44 * M);
+  g.fillStyle = "#fff";
+  for (const d of [-1, 1]) {
+    g.fillRect(CX - 1.32 * M, CY + d * END, 2.64 * M, 1);
+    g.fillRect(CX - 1.83 * M, CY + d * (END - 1.22 * M), 3.66 * M, 1);
   }
-  oval(pond.x, pond.y, pond.rx + 16, pond.ry + 16, "#e6d096");
-  oval(pond.x, pond.y, pond.rx, pond.ry, "#3f9fd1");
-  const t = performance.now() / 900;
-  for (let i = 0; i < 4; i++) oval(pond.x - 90 + i * 60 + Math.sin(t + i) * 10, pond.y - 40 + (i % 2) * 75, 26, 3, "#bfe9ff99");
-  for (const [x, y, col] of flowers) { oval(x, y, 5, 5, col); oval(x, y, 2, 2, "#e8a21a"); }
-  for (const r of rocks) { oval(r.x + 5, r.y + 7, r.r, r.r * .8, "#0003"); oval(r.x, r.y, r.r, r.r * .85, "#8d949c"); oval(r.x - 6, r.y - 7, r.r * .5, r.r * .35, "#b9c0c7"); }
-  oval(basket.x, basket.y, basket.r + 4, basket.r + 4, "#7a4a22");
-  oval(basket.x, basket.y, basket.r - 4, basket.r - 4, "#c8924e");
-  g.fillStyle = "#8a5a2e"; g.beginPath(); g.roundRect(log.x - log.w / 2, log.y - log.h / 2, log.w, log.h, 12); g.fill();
-  oval(log.x, log.y - log.h / 2 + 8, log.w / 2, 8, "#d8ab6c");
-  g.fillStyle = "#eee"; g.fillRect(flag.x - 3, flag.y - 60, 6, 62);
-  g.fillStyle = "#e23b3b"; g.beginPath(); g.moveTo(flag.x + 3, flag.y - 60); g.lineTo(flag.x + 44, flag.y - 46); g.lineTo(flag.x + 3, flag.y - 32); g.fill();
-  const drawBall = (x, y) => { oval(x, y, 11, 11, "#d92d2d"); oval(x - 4, y - 4, 4, 3, "#ffb3a8"); };
-  if (!ball.held) drawBall(ball.x, ball.y);
-  drawPlayer();
-  if (ball.held) drawBall(p.x + Math.cos(p.angle) * 20, p.y - p.z + Math.sin(p.angle) * 20);
-  for (const t of trees) {
-    g.globalAlpha = Math.hypot(p.x - t.x, p.y - t.y) < t.r + 10 ? .55 : 1;
-    oval(t.x + 16, t.y + 20, t.r, t.r * .85, "#0003");
-    oval(t.x, t.y, t.r, t.r, "#2f6b35");
-    oval(t.x - 8, t.y - 10, t.r * .74, t.r * .7, "#3f8a40");
-    oval(t.x - 16, t.y - 18, t.r * .38, t.r * .33, "#5aa84c");
-    g.globalAlpha = 1;
-  }
-  if (performance.now() < bubbleUntil) {
-    g.font = "bold 14px system-ui"; g.textAlign = "center";
-    const w = g.measureText(bubble).width + 20;
-    g.fillStyle = "#fff"; g.beginPath(); g.roundRect(p.x - w / 2, p.y - p.z - 62, w, 28, 10); g.fill();
-    g.fillStyle = "#222"; g.fillText(bubble, p.x, p.y - p.z - 43);
-  }
+  stumps(CY - END, false); stumps(stumpY, stumpsDown);
+  for (const f of fielders) person(f, Math.atan2(ball.y - f.y, ball.x - f.x), "#2f6fd1");
+  person(keeper, -Math.PI / 2, "#2f6fd1");
+  person(bowler, Math.PI / 2, "#2f6fd1", state === "run" ? Math.abs(Math.sin(bowler.y / 14)) * 5 : 0);
+  const bat = batAngle();
+  person(batter, -Math.PI / 2 - (sw ? (bat - .5) * .18 : 0), "#e8632c"); // shoulders turn with the bat
+  g.save(); g.translate(batter.x + 4, batter.y - 3); g.scale(.55, .55); g.rotate(bat);
+  g.fillStyle = "#b9834a"; g.fillRect(-3.5, 0, 7, 30); g.fillStyle = "#333"; g.fillRect(-2, -8, 4, 9); g.restore();
+  oval(ball.x + ball.z * .15, ball.y + ball.z * .1, 2.6, 2.2, "#0005");
+  oval(ball.x, ball.y - ball.z * .5, 2.8 + ball.z / 60, 2.8 + ball.z / 60, "#c8202a");
   g.restore();
-  if (stick) { oval(stick.x, stick.y, 62, 62, "#ffffff44"); oval(stick.x + stick.dx, stick.y + stick.dy, 28, 28, "#ffffffcc"); }
 }
+// ---- AI brains and scoreboard ----
+let match = null, ai = false;
+function setAI(on) { ai = on; $("open").textContent = on ? "AI on" : "AI off"; $("open").classList.toggle("on", on); }
+const ready = async () => { while (!ai) await wait(500); };
+const $ = id => document.getElementById(id), balls = Object.keys(types), shotNames = Object.keys(shots);
+const any = a => a[Math.random() * a.length | 0], wait = ms => new Promise(r => setTimeout(r, ms));
+
+// your server holds the API keys and picks which one answers
+async function ask(prompt_) {
+  let link = $("server").value.trim();
+  if (!/^https?:/.test(link)) link = "https://" + link;
+  const url = link.replace(/\/+(chat\/?)?$/, "") + "/chat";
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 120000);
+  try {
+    const r = await fetch(url, { method: "POST", signal: stop.signal,
+      headers: { "Content-Type": "application/json", "x-password": $("password").value.trim() },
+      body: JSON.stringify({ messages: [{ role: "user", content: prompt_ }] }) }).catch(e => { throw new Error("cannot reach the server"); });
+    if (r.status === 401) throw new Error("wrong password");
+    if (r.status === 404) throw new Error("wrong link");
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "error " + r.status);
+    return { list: JSON.parse(d.reply.replace(/<think>[\s\S]*?<\/think>/g, "").match(/\[[\s\S]*\]/)[0]), by: d.provider };
+  } finally { clearTimeout(timer); }
+}
+
+// one call plans one over. No built-in brain: if the AI fails, the game waits and asks again
+async function brain(team, prompt_, check) {
+  for (;;) {
+    await ready();
+    try {
+      const { list, by } = await ask(prompt_), good = list.filter(check);
+      if (!good.length) throw new Error("unclear answer");
+      team.status = by; if (ai) $("open").textContent = "AI on · " + by;
+      return Array.from({ length: 6 }, (_, i) => good[i % good.length]);
+    } catch (e) {
+      // a bad reply is tried again; a server problem turns the AI off and says why
+      const retry = e instanceof SyntaxError || e.message === "unclear answer";
+      if (!retry) setAI(false);
+      team.status = e.message; board();
+      if (retry) await wait(4000);
+    }
+  }
+}
+async function planOver(batting, bowling, history, situation) {
+  const past = history.length ? history.join("; ") : "none yet";
+  const bowl6 = await brain(bowling, `You are a cricket bowler planning the next over. ${situation} Balls so far (ball, shot, result): ${past}. Choose 6 deliveries from ${JSON.stringify(balls)}. Vary them to fool the batter. Reply with only a JSON array of 6 names.`,
+    x => balls.includes(x));
+  const bat6 = await brain(batting, `You are a cricket batter planning the next over. You cannot see the bowler's choices. ${situation} Balls so far (ball, shot, result): ${past}. For each of 6 balls guess the delivery from ${JSON.stringify(balls)}, pick a shot from ${JSON.stringify(shotNames)} and attack 0 (safe), 1 or 2 (big hit). Reply with only a JSON array of 6 objects like {"guess":"Yorker","shot":"Flick","attack":1}.`,
+    x => x && balls.includes(x.guess) && shotNames.includes(x.shot) && [0, 1, 2].includes(x.attack));
+  return bowl6.map((b, i) => ({ ball: b, call: bat6[i] }));
+}
+
+function board() {
+  const m = match, t = m.teams[m.inn];
+  info.innerHTML = `Team ${t.name} ${m.runs}/${m.wkts} (${m.balls / 6 | 0}.${m.balls % 6} of ${m.overs})` + (m.inn ? ` · target ${m.target}` : "") +
+    `<br><small>${m.last}</small><br><small>A: ${m.teams[0].status} · B: ${m.teams[1].status}</small>`;
+}
+function score(result) {
+  const m = match, d = Math.hypot(ball.x - batter.x, ball.y - batter.y) / M;
+  const out = /BOWLED|CAUGHT/.test(result);
+  const runs = out ? 0 : result === "FOUR!" ? 4 : result === "SIX!" ? 6 : !wasHit ? 0 : d < 15 ? 0 : d < 35 ? 1 : d < 50 ? 2 : 3;
+  m.runs += runs; m.wkts += out; m.balls++;
+  m.history.push(`${type}, ${m.call.shot}, ${out ? "OUT" : runs + " runs"}`);
+  m.last = `${info.textContent} · ${out ? "OUT" : runs + (runs === 1 ? " run" : " runs")}`;
+  board(); setTimeout(nextBall, 2200);
+}
+const inningsDone = m => m.balls >= m.overs * 6 || m.wkts >= 10 || (m.inn && m.runs >= m.target);
+function fetchOver() {
+  const m = match, left = m.overs * 6 - m.balls;
+  const situation = `Score ${m.runs}/${m.wkts}, ${left} balls left.` + (m.inn ? ` Target ${m.target}.` : "");
+  return planOver(m.teams[m.inn], m.teams[1 - m.inn], m.history.slice(-12), situation);
+}
+async function nextBall() {
+  await ready();
+  const m = match;
+  if (inningsDone(m)) {
+    if (m.inn) {
+      const res = m.runs >= m.target ? "Team B wins" : m.runs === m.target - 1 ? "Match tied" : "Team A wins";
+      info.innerHTML = `${res}<br><small>A ${m.target - 1} · B ${m.runs}/${m.wkts}</small>`;
+      m.done = true; setAI(false); return;
+    }
+    Object.assign(m, { inn: 1, target: m.runs + 1, runs: 0, wkts: 0, balls: 0, history: [], queue: [], next: null, last: "Innings break" });
+    board(); await wait(2500);
+  }
+  if (!m.queue.length) {
+    if (!m.next) m.next = fetchOver();
+    m.last = "Waiting for the AI…"; board();
+    m.queue = await m.next; m.next = null;
+  }
+  Object.assign(m, m.queue.shift()); bowl(); board();
+  // ask for the following over while this one is still being played
+  if (!m.queue.length && m.balls + 1 < m.overs * 6) m.next = fetchOver();
+}
+
+function startMatch() {
+  const teams = ["A", "B"].map(name => ({ name, status: "connecting" }));
+  match = { teams, overs: OVERS, inn: 0, runs: 0, wkts: 0, balls: 0, target: 0, history: [], queue: [], next: null, last: "" };
+  state = "ready"; nextBall();
+}
+for (const id of ["server"]) try { $(id).value = localStorage.getItem(id) || ""; } catch {}
+$("open").onclick = () => { if (ai) setAI(false); else $("panel").hidden = false; };
+$("close").onclick = () => { $("panel").hidden = true; };
+$("save").onclick = () => {
+  if (!$("server").value.trim() || !$("password").value.trim()) return;
+  try { localStorage.setItem("server", $("server").value.trim()); } catch {}
+  $("panel").hidden = true; setAI(true);
+  if (!match || match.done) startMatch(); // otherwise the paused match carries on
+};
 
 let last = performance.now();
 requestAnimationFrame(function loop(now) {
-  update(Math.min(.05, (now - last) / 1000)); last = now;
-  checkTasks();
-  draw();
-  requestAnimationFrame(loop);
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  for (let i = 0; i < 4; i++) update(dt / 4);
+  draw(dt); requestAnimationFrame(loop);
 });
 </script>
