@@ -13,8 +13,24 @@ canvas{display:block}
 #setup input{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:10px;font-size:16px;border-radius:8px;border:0}
 #setup button{padding:10px 16px;border:0;border-radius:8px;font-weight:700;margin-right:8px}
 #setup h3{margin:0 0 6px}
+#plus{position:fixed;width:30px;height:30px;padding:0;border-radius:50%;border:2px solid #fff;background:#2d3b55;color:#fff;font-size:20px;line-height:1;z-index:2}
+#sheet{position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));background:#2d3b55f2;color:#fff;padding:14px;border-radius:16px;z-index:4}
+#sheet button{min-height:40px;padding:8px 12px;border:0;border-radius:8px;font-weight:700;margin:4px 4px 0 0}
+#slots{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin:8px 0}
+#slots i{aspect-ratio:1;background:#0004;border-radius:5px;font-style:normal;font-size:16px;display:grid;place-items:center}
+#idea{width:100%;box-sizing:border-box;padding:10px;font-size:16px;border:0;border-radius:8px;margin-top:8px}
 </style>
 <canvas id="c"></canvas>
+<button id="plus" aria-label="Open inventory">+</button>
+<div id="sheet" hidden>
+  <b id="bagTitle"></b>
+  <div id="slots"></div>
+  <div id="items"></div>
+  <button id="give">Give apple</button><button id="shut">Close</button>
+  <input id="idea" maxlength="80" placeholder="Suggest something to him">
+  <button data-idea="Collect more apples">Collect apples</button><button data-idea="Eat an apple">Eat</button><button data-idea="Get away from the zombies">Run away</button><button data-idea="Chop a tree and collect the wood">Chop tree</button><button data-idea="Gather what you need and craft something">Craft</button><button id="send">Send</button>
+  <div id="note"></div>
+</div>
 <div id="mem"></div>
 <button class="cfg" id="skip" style="right:64px">⏩</button>
 <button class="cfg" id="cfg1">1</button>
@@ -49,7 +65,14 @@ const flowers = Array.from({ length: 120 }, () => [rand() * MAP, rand() * MAP, [
 // fallen apples lying on the ground, waiting to be eaten
 let fallenApples = [];
 
+let house = null;
+function onWall(x, y) {
+  if (!house) return false;
+  const dx = x - house.x, dy = y - house.y, ax = Math.abs(dx), ay = Math.abs(dy);
+  return Math.max(ax, ay) > 58 && Math.max(ax, ay) < 82 && !(dy > 0 && ax < 30);
+}
 function blocked(x, y) {
+  if (onWall(x, y)) return true;
   if (x < 30 || y < 30 || x > MAP - 30 || y > MAP - 30) return true;
   if (((x - pond.x) / (pond.rx + 12)) ** 2 + ((y - pond.y) / (pond.ry + 12)) ** 2 < 1) return true;
   if (trees.some(t => Math.hypot(x - t.x, y - t.y) < t.r * .45 + 14)) return true;
@@ -85,7 +108,7 @@ function logEvent(text) {
 }
 
 // ---------- character factory ----------
-const known = ["walk", "run", "attack", "flee", "punch tree", "eat apple", "collect apple", "talk"];
+const known = ["walk", "run", "attack", "flee", "punch tree", "eat apple", "collect apple", "talk", "chop tree", "collect wood", "collect stone", "mine rock", "craft table", "craft axe", "craft pickaxe", "craft sword", "craft campfire", "craft house", "craft bed", "fish", "eat fish", "plant seed", "go home", "sleep"];
 const colors = { body: ["#e8632c", "#2c7be8"], pack: ["#2d3b55", "#55312d"] };
 
 function makeChar(id, startX, startY, skin, name) {
@@ -94,7 +117,7 @@ function makeChar(id, startX, startY, skin, name) {
     health: 100, food: 100, running: false,
     wanderTarget: null, job: null, ai: false, busy: false, calls: 0, nextAsk: 0,
     heard: "", bubble: "", bubbleUntil: 0, url: "", pass: "", provider: "", skin,
-    punchUntil: 0, dead: false, score: 0, lessons: [], urgent: false, queue: [], holdUntil: 0, ms: 0, bag: 0, mem: { notes: [], lessons: [], deaths: 0, kills: 0, best: 0, score: 0 }, born: 0, diedAt: 0, lastHit: -1e9, fightStart: -1e9,
+    punchUntil: 0, dead: false, score: 0, lessons: [], urgent: false, queue: [], holdUntil: 0, ms: 0, inv: { wood: 0, stone: 0, axe: 0, pickaxe: 0, sword: 0, fish: 0, seed: 0 }, bag: 0, mem: { notes: [], lessons: [], deaths: 0, kills: 0, best: 0, score: 0 }, born: 0, diedAt: 0, lastHit: -1e9, fightStart: -1e9,
   };
   try { ch.url = localStorage.getItem("server" + id) || ""; ch.pass = localStorage.getItem("pass" + id) || ""; } catch {}
   return ch;
@@ -104,20 +127,21 @@ const chars = [makeChar(1, 760, 800, 0, "Char1")];
 // ---------- lasting memory (survives death and reload) ----------
 for (const ch of chars) {
   try { Object.assign(ch.mem, JSON.parse(localStorage.getItem("memory" + ch.id))); } catch {}
-  ch.lessons = ch.mem.lessons; ch.score = ch.mem.score;
+  ch.lessons = ch.mem.lessons; ch.score = ch.mem.score; ch.bag = ch.mem.bag || 0; Object.assign(ch.inv, ch.mem.inv); house = ch.mem.house || null;
 }
 function saveMemory(ch) {
-  ch.mem.lessons = ch.lessons; ch.mem.score = ch.score;
+  ch.mem.bag = ch.bag; ch.mem.inv = ch.inv; ch.mem.lessons = ch.lessons; ch.mem.score = ch.score;
   try { localStorage.setItem("memory" + ch.id, JSON.stringify(ch.mem)); } catch {}
 }
 setInterval(() => chars.forEach(saveMemory), 5000);
 
+const CAP = 20;
 function doCollect(ch) {
   const a = nearestFallenApple(ch);
-  if (!a || dist(ch, a) >= 40 || ch.bag >= 5) return;
+  if (!a || dist(ch, a) >= 40 || ch.bag >= CAP) return;
   fallenApples = fallenApples.filter(x => x !== a);
   ch.bag++;
-  logEvent(ch.name + " put an apple in the bag (" + ch.bag + "/5)");
+  logEvent(ch.name + " put an apple in the bag (" + ch.bag + "/" + CAP + ")");
 }
 
 function say(ch, text, seconds = 5) {
@@ -164,6 +188,7 @@ function doPunch(ch) {
 function doEat(ch) {
   const a = fallenApples.find(a => Math.hypot(ch.x - a.x, ch.y - a.y) < 40);
   if (!a && !ch.bag) { logEvent(ch.name + " tried to eat but no apple nearby"); return; }
+  ch.inv.seed = Math.min(10, ch.inv.seed + 1);
   if (ch.bag) ch.bag--; else fallenApples = fallenApples.filter(x => x !== a);
   ch.food = Math.min(100, ch.food + 28);
   if (ch.food < 80) feedback(ch, 5, "you ate when hungry");
@@ -188,7 +213,7 @@ function hitZombie(ch) {
   ch.punchUntil = performance.now() + 300;
   const z = nearestZombie(ch);
   if (!z || dist(ch, z) > 55) return;
-  z.hp--;
+  z.hp -= ch.inv.sword ? 2 : 1;
   if (z.hp <= 0) { zombies = zombies.filter(o => o !== z); ch.mem.kills++; feedback(ch, 20, "you killed a zombie"); }
 }
 
@@ -211,13 +236,14 @@ function updateWorld(dt) {
       c.mem.notes.push("Life " + c.mem.deaths + " ended after " + lived + "s, " + (night ? "at night" : "by day") + ", food " + Math.round(c.food));
       c.mem.notes = c.mem.notes.slice(-12); saveMemory(c);
     } else if (now - c.diedAt > 5000) {
-      Object.assign(c, { x: 760, y: 800, health: 100, food: 100, bag: 0, dead: false, diedAt: 0, born: now, job: null, queue: [], fightStart: now });
+      Object.assign(c, { x: house?.x ?? 760, y: house?.y ?? 800, health: 100, food: 100, bag: 0, inv: { wood: 0, stone: 0, axe: 0, pickaxe: 0, sword: 0, fish: 0, seed: 0 }, dead: false, diedAt: 0, born: now, job: null, queue: [], fightStart: now });
       zombies = []; clock = 0; night = false;
       logEvent(c.name + " woke up again, memories intact");
     }
   }
   if (chars.every(c => c.dead)) return;
-  clock += dt;
+  clock += dt * (chars[0].job?.kind === "sleep" ? 5 : 1); // sleeping skips the night
+  zombies = zombies.filter(z => !safe(z));
   if (clock >= PHASE) {
     clock = 0; night = !night; spawnIn = 3;
     if (night) logEvent("Night has fallen. Zombies are coming!");
@@ -239,9 +265,9 @@ function updateWorld(dt) {
     z.angle = Math.atan2(t.y - z.y, t.x - z.x);
     if (dist(z, t) > 30) {
       const vx = Math.cos(z.angle) * 70 * dt, vy = Math.sin(z.angle) * 70 * dt;
-      if (!blocked(z.x + vx, z.y)) z.x += vx;
-      if (!blocked(z.x, z.y + vy)) z.y += vy;
-    } else if (z.cool <= 0) {
+      if (!blocked(z.x + vx, z.y) && !safe({ x: z.x + vx, y: z.y })) z.x += vx;
+      if (!blocked(z.x, z.y + vy) && !safe({ x: z.x, y: z.y + vy })) z.y += vy;
+    } else if (z.cool <= 0 && !inHouse(t)) {
       z.cool = 1.2;
       t.health = Math.max(0, t.health - 8);
       feedback(t, -8, "a zombie hit you");
@@ -260,7 +286,110 @@ function updateWorld(dt) {
   }
 }
 
+// ---------- wood, stone, crafting ----------
+let items = [], stumps = [];
+const RECIPES = { table: { wood: 4 }, axe: { wood: 3, stone: 2 }, pickaxe: { wood: 2, stone: 3 }, sword: { wood: 2, stone: 4 },
+  campfire: { wood: 3, stone: 3 }, house: { wood: 12, stone: 6 }, bed: { wood: 5 } };
+const BUILDINGS = ["table", "campfire", "house", "bed"];
+const TASK = /^(chop|mine|craft|fish|plant|sleep|go home|eat fish)|^collect (wood|stone)/;
+const inHouse = (o, m = 60) => !!house && Math.abs(o.x - house.x) < m && Math.abs(o.y - house.y) < m;
+const safe = z => inHouse(z, 92) || (!!chars[0].mem.campfire && dist(z, chars[0].mem.campfire) < 120);
+function houseSpot(ch) {
+  for (let i = 0; i < 40; i++) {
+    const x = Math.round((ch.x + (i ? (rand() - .5) * 500 : 0)) / 20) * 20, y = Math.round((ch.y + (i ? (rand() - .5) * 500 : 0)) / 20) * 20;
+    let clear = true;
+    for (let a = -100; a <= 100; a += 25) for (let b = -100; b <= 100; b += 25) if (blocked(x + a, y + b)) clear = false;
+    if (clear) return { x, y };
+  }
+}
+function drop(type, x, y, spread) {
+  for (let i = 0; i < 20; i++) {
+    const p = { type, x: x + (rand() - .5) * spread, y: y + (rand() - .5) * spread };
+    if (!blocked(p.x, p.y)) return items.push(p);
+  }
+}
+function scatterStones() {
+  for (let i = 0; i < 100 && items.filter(o => o.type === "stone").length < 25; i++) drop("stone", MAP / 2, MAP / 2, MAP - 100);
+}
+scatterStones();
+setInterval(() => {
+  scatterStones();
+  for (const t of stumps.filter(t => performance.now() > t.back && !chars.some(c => dist(c, t) < t.r + 20))) {
+    stumps.splice(stumps.indexOf(t), 1); t.apples = 3; trees.push(t);
+  }
+}, 5000);
+const closest = (ch, list) => list.reduce((b, o) => !b || dist(ch, o) < dist(ch, b) ? o : b, null);
+const canCraft = (ch, name) => Object.entries(RECIPES[name]).every(([k, n]) => ch.inv[k] >= n) &&
+  (BUILDINGS.includes(name) ? !ch.mem[name] && (name !== "bed" || !!house) : !!ch.mem.table && !ch.inv[name]);
+
+function goTo(ch, x, y, then) {
+  const path = findPath(ch.x, ch.y, x, y);
+  if (path) ch.job = { kind: "move", path, time: 0, then };
+}
+function work(ch, target, hits, done) {
+  ch.job = { kind: "work", target, hits, done, time: 0, cool: 0 };
+}
+
+function doTask(ch, text) {
+  if (text === "chop tree") {
+    const t = closest(ch, trees);
+    if (!t) return;
+    if (dist(ch, t) >= t.r + 50) return goTo(ch, t.x + (ch.x < t.x ? -1 : 1) * (t.r * .45 + 24), t.y, text);
+    work(ch, t, ch.inv.axe ? 4 : 10, () => {
+      trees.splice(trees.indexOf(t), 1); t.back = performance.now() + 180000; stumps.push(t);
+      for (let i = 0; i < 3; i++) drop("wood", t.x, t.y, 70);
+      feedback(ch, 2, "you cut down a tree");
+    });
+  } else if (text === "mine rock") {
+    if (!ch.inv.pickaxe) return logEvent(ch.name + " needs a pickaxe to mine");
+    const r = closest(ch, rocks);
+    if (dist(ch, r) >= 60) return goTo(ch, r.x + (ch.x < r.x ? -50 : 50), r.y, text);
+    work(ch, r, 5, () => { for (let i = 0; i < 3; i++) drop("stone", r.x, r.y, 130); });
+  } else if (text.startsWith("collect")) {
+    const type = text.split(" ")[1], o = closest(ch, items.filter(i => i.type === type));
+    if (!o || ch.inv[type] >= 20) return;
+    if (dist(ch, o) >= 40) return goTo(ch, o.x, o.y, text);
+    items.splice(items.indexOf(o), 1); ch.inv[type]++;
+    logEvent(ch.name + " picked up " + type + " (" + ch.inv[type] + ")");
+  } else if (text === "fish") {
+    const a = Math.atan2(ch.y - pond.y, ch.x - pond.x), x = pond.x + Math.cos(a) * (pond.rx + 30), y = pond.y + Math.sin(a) * (pond.ry + 30);
+    if (Math.hypot((ch.x - pond.x) / (pond.rx + 50), (ch.y - pond.y) / (pond.ry + 50)) > 1) return goTo(ch, x, y, text);
+    work(ch, pond, 8, () => {
+      if (rand() < .7 && ch.inv.fish < 10) { ch.inv.fish++; feedback(ch, 3, "you caught a fish"); }
+      else logEvent("The fish got away");
+    });
+  } else if (text === "eat fish") {
+    if (!ch.inv.fish) return logEvent(ch.name + " has no fish");
+    ch.inv.fish--; ch.food = Math.min(100, ch.food + 40);
+    logEvent(ch.name + " ate a fish");
+  } else if (text === "plant seed") {
+    const spot = { x: ch.x + 90, y: ch.y, r: 46, apples: 3, seed: true, back: performance.now() + 180000 };
+    if (!ch.inv.seed || blocked(spot.x, spot.y) || inHouse(spot, 140) || trees.concat(stumps).some(t => dist(t, spot) < 110)) return logEvent(ch.name + " cannot plant here (needs a seed and open ground)");
+    ch.inv.seed--; stumps.push(spot); feedback(ch, 3, "you planted an apple seed");
+  } else if (text === "go home") {
+    if (house && !inHouse(ch, 30)) goTo(ch, house.x, house.y, text);
+  } else if (text === "sleep") {
+    if (!ch.mem.bed || !night) return logEvent(ch.name + " can only sleep at night, with a bed");
+    if (!inHouse(ch, 30)) return goTo(ch, house.x, house.y, text);
+    ch.job = { kind: "sleep", time: 0 };
+    logEvent(ch.name + " went to sleep");
+  } else {
+    const name = text.split(" ")[1];
+    if (!canCraft(ch, name)) return logEvent(ch.name + " cannot craft " + name + " yet");
+    const at = name === "bed" ? house : BUILDINGS.includes(name) ? null : ch.mem.table;
+    if (at && dist(ch, at) >= 60) return goTo(ch, at.x, at.y, text);
+    const spot = name === "house" ? houseSpot(ch) : { x: ch.x, y: ch.y };
+    if (!spot) return logEvent("No open space for a house here");
+    for (const [k, n] of Object.entries(RECIPES[name])) ch.inv[k] -= n;
+    if (BUILDINGS.includes(name)) ch.mem[name] = spot; else ch.inv[name] = 1;
+    if (name === "house") { house = spot; if (!inHouse(ch)) goTo(ch, spot.x, spot.y); }
+    feedback(ch, name === "table" ? 10 : 15, "you crafted a " + name);
+    saveMemory(ch);
+  }
+}
+
 function startJob(ch, text) {
+  if (TASK.test(text)) return doTask(ch, text);
   if (text === "attack" || text === "flee") {
     const z = nearestZombie(ch);
     if (!z) return;
@@ -314,7 +443,21 @@ function autopilot(ch, dt) {
   ch.inputX = 0; ch.inputY = 0;
   if (!ch.job) return;
   ch.job.time += dt;
-  if (ch.job.time > (ch.job.kind === "attack" ? 8 : 20)) { ch.job = null; return; }
+  if (ch.job.time > (ch.job.kind === "attack" ? 8 : ch.job.kind === "sleep" ? Infinity : 20)) { ch.job = null; return; }
+  if (ch.job.kind === "sleep") {
+    ch.health = Math.min(100, ch.health + dt * 3);
+    if (!night) ch.job = null;
+    return;
+  }
+  if (ch.job.kind === "work") {
+    const j = ch.job;
+    ch.angle = Math.atan2(j.target.y - ch.y, j.target.x - ch.x);
+    if ((j.cool -= dt) <= 0) {
+      j.cool = .6; ch.punchUntil = performance.now() + 300;
+      if (--j.hits <= 0) { ch.job = null; j.done(); }
+    }
+    return;
+  }
   if (ch.job.kind === "attack") {
     const z = ch.job.target, d = dist(ch, z);
     if (!zombies.includes(z) || d > 450) { ch.job = null; return; }
@@ -326,6 +469,8 @@ function autopilot(ch, dt) {
   }
   while (ch.job.path.length && Math.hypot(ch.job.path[0][0] - ch.x, ch.job.path[0][1] - ch.y) < 10) ch.job.path.shift();
   if (!ch.job.path.length) {
+    const then = ch.job.then;
+    if (TASK.test(then)) { ch.job = null; doTask(ch, then); return; }
     if (ch.job.then === "punch tree") doPunch(ch);
     else if (ch.job.then === "eat apple") doEat(ch);
     else if (ch.job.then === "collect apple") doCollect(ch);
@@ -370,20 +515,22 @@ setInterval(() => {
 // ---------- AI brain (per character) ----------
 async function think(ch) {
   if (ch.dead) return;
-  if (!ch.ai || ch.busy || (ch.queue.length > 2 && !ch.urgent) || performance.now() < ch.nextAsk) return;
+  if (!ch.ai || ch.busy || (ch.job?.kind === "sleep" && !ch.urgent) || (ch.queue.length > 2 && !ch.urgent) || performance.now() < ch.nextAsk) return;
   ch.busy = true; ch.calls++; ch.urgent = false;
   if (ch.calls >= 300) { setAI(ch, false); ch.busy = false; return say(ch, "I need a rest"); }
   const message = ch.heard; ch.heard = "";
   const rules = 'You are a lone human-like character in a 2D survival game. Survive as long as possible and get the highest score. ' +
     'Reply ONLY with JSON: {"say":"a short thought, under 12 words, or empty","commands":["next 5 commands, in order"],"remember":"one useful lesson for your future lives, or empty"}. ' +
-    'Commands: walk, run, "punch tree" (knocks down an apple), "collect apple" (store in bag, max 5), "eat apple" (from bag, else from ground), attack (chase the nearest zombie, 3 hits kill it), flee, talk. ' +
+    'Commands: walk, run, "punch tree" (knocks down an apple), "collect apple" (store in bag, max 20), "eat apple" (from bag, else from ground), attack (chase the nearest zombie, 3 hits kill it), flee, talk, "chop tree" (by hand, faster with axe, drops wood), "collect wood", "collect stone", "craft table" (4 wood), "craft axe" (3 wood, 2 stone, at table), "craft pickaxe" (2 wood, 3 stone, at table), "mine rock" (needs pickaxe), "craft sword" (2 wood, 4 stone, at table; kills faster), "craft campfire" (3 wood, 3 stone; keeps zombies away), "craft house" (12 wood, 6 stone; walls and door, zombies cannot enter), "craft bed" (5 wood, needs house), "go home", "sleep" (night only; heals, passes time), "fish", "eat fish" (big food), "plant seed" (seeds come from eating apples; grows a tree). Choose freely what to do. ' +
     'Food drains over time; at 0 your health drains. Day and night swap every 10 minutes; zombies spawn at night, so gather food by day. Your memory lasts after death: use it.';
   const tree = nearestTree(ch), apple = nearestFallenApple(ch);
-  const state = "Health " + Math.round(ch.health) + "/100, food " + Math.round(ch.food) + "/100, apples in bag " + ch.bag + "/5" +
+  const state = "Health " + Math.round(ch.health) + "/100, food " + Math.round(ch.food) + "/100, apples in bag " + ch.bag + "/" + CAP +
     "\nTime: " + (night ? "NIGHT" : "DAY") + " " + dayNo + ", " + Math.round(PHASE - clock) + "s left" +
     "\nNearest tree with apples: " + (tree ? Math.round(dist(ch, tree)) + " away" : "none") +
     "\nNearest apple on ground: " + (apple ? Math.round(dist(ch, apple)) + " away" : "none") +
     "\nNearest zombies: " + (zombies.slice().sort((x, y) => dist(ch, x) - dist(ch, y)).slice(0, 3).map(z => Math.round(dist(ch, z)) + " away").join(", ") || "none") +
+    "\nInventory: wood " + ch.inv.wood + ", stone " + ch.inv.stone + ", axe " + (ch.inv.axe ? "yes" : "no") + ", pickaxe " + (ch.inv.pickaxe ? "yes" : "no") +
+    "\nCrafting table: " + (ch.mem.table ? "built" : "none") + ", sword " + (ch.inv.sword ? "yes" : "no") + ", fish " + ch.inv.fish + ", seeds " + ch.inv.seed + ", campfire " + (ch.mem.campfire ? "built" : "none") + ", house " + (house ? (inHouse(ch) ? "built, you are inside" : "built") : "none") + ", bed " + (ch.mem.bed ? "yes" : "no") + ". Can craft now: " + (Object.keys(RECIPES).filter(n => canCraft(ch, n)).join(", ") || "nothing") +
     "\nDoing now: " + (ch.job ? ch.job.kind : "nothing") +
     "\nScore " + ch.score + ", deaths " + ch.mem.deaths + ", zombies killed " + ch.mem.kills + ", longest life " + ch.mem.best + "s" +
     "\nYour memories:\n" + (ch.mem.notes.join("\n") || "none yet") +
@@ -433,9 +580,18 @@ el("wipe").onclick = () => {
   if (!confirm("Erase the character's memory?")) return;
   for (const ch of chars) {
     ch.mem = { notes: [], lessons: [], deaths: 0, kills: 0, best: 0, score: 0 };
-    ch.lessons = []; ch.score = 0; saveMemory(ch);
+    ch.lessons = []; ch.score = 0; house = null; ch.inv = { wood: 0, stone: 0, axe: 0, pickaxe: 0, sword: 0, fish: 0, seed: 0 }; saveMemory(ch);
   }
 };
+const plus = el("plus");
+plus.onclick = () => { el("sheet").hidden = false; el("note").textContent = ""; };
+el("shut").onclick = () => el("sheet").hidden = true;
+el("give").onclick = () => {
+  const ch = chars[0];
+  if (ch.bag < CAP && !ch.dead) { ch.bag++; logEvent("The player gave " + ch.name + " an apple"); saveMemory(ch); }
+};
+el("send").onclick = () => suggest(el("idea").value);
+for (const b of document.querySelectorAll("[data-idea]")) b.onclick = () => suggest(b.dataset.idea);
 el("cfg1").onclick = () => openSetup(chars[0]);
 el("close").onclick = () => el("setup").hidden = true;
 el("start").onclick = () => {
@@ -507,6 +663,7 @@ function draw() {
   const k = 1 - Math.exp(-(now - view.t) / 200);
   view.t = now; view.x += (focus.x - view.x) * k; view.y += (focus.y - view.y) * k;
   const camX = view.x - W / 2, camY = view.y - H / 2;
+  plus.style.left = chars[0].x - camX + 30 + "px"; plus.style.top = chars[0].y - camY - 52 + "px";
   g.fillStyle = "#3f7f3c"; g.fillRect(0, 0, W, H);
   g.save(); g.translate(-camX, -camY);
   g.fillStyle = "#74b852"; g.fillRect(0, 0, MAP, MAP);
@@ -534,6 +691,29 @@ function draw() {
     g.restore();
     drawBar(z.x - 18, z.y - 30, 36, 4, z.hp / 3, "#9be04a");
   }
+  for (const t of stumps) { if (t.seed) { oval(t.x - 5, t.y, 7, 4, "#3f8a40", .6); oval(t.x + 5, t.y, 7, 4, "#5aa84c", -.6); continue; } oval(t.x, t.y, 16, 14, "#6b4a2a"); oval(t.x, t.y, 9, 8, "#c99a62"); }
+  for (const o of items) {
+    if (o.type === "wood") { oval(o.x, o.y, 13, 6, "#7a4f28", .4); oval(o.x + 10, o.y + 4, 4, 5, "#d5a86c", .4); }
+    else oval(o.x, o.y, 8, 6, "#a7adb5");
+  }
+  const tb = chars[0].mem.table;
+  if (tb) {
+    g.fillStyle = "#8a5a2e"; g.fillRect(tb.x - 20, tb.y - 20, 40, 40);
+    g.strokeStyle = "#d5a86c"; g.lineWidth = 3; g.strokeRect(tb.x - 14, tb.y - 14, 28, 28);
+  }
+  if (house) {
+    const { x, y } = house;
+    g.fillStyle = "#c9a26b"; g.fillRect(x - 70, y - 70, 140, 140);
+    g.strokeStyle = "#6b4423"; g.lineWidth = 12; g.beginPath();
+    g.moveTo(x - 28, y + 70); g.lineTo(x - 70, y + 70); g.lineTo(x - 70, y - 70); g.lineTo(x + 70, y - 70); g.lineTo(x + 70, y + 70); g.lineTo(x + 28, y + 70); g.stroke();
+    if (chars[0].mem.bed) { g.fillStyle = "#b84a4a"; g.fillRect(x - 55, y - 55, 36, 56); g.fillStyle = "#fff"; g.fillRect(x - 51, y - 51, 28, 14); }
+  }
+  const fire = chars[0].mem.campfire;
+  if (fire) {
+    oval(fire.x, fire.y, 120, 120, "#ffa23a22");
+    oval(fire.x, fire.y, 16, 12, "#5a3a20");
+    oval(fire.x, fire.y - 6, 8, 12 + Math.sin(performance.now() / 90) * 3, "#ff8a1f"); oval(fire.x, fire.y - 3, 4, 7, "#ffe066");
+  }
   for (const ch of chars) drawChar(ch);
 
   for (const a of fallenApples) {
@@ -554,6 +734,27 @@ function draw() {
   g.fillStyle = "rgba(8,14,45," + dark + ")"; g.fillRect(0, 0, W, H);
 }
 
+function updateSheet() {
+  if (el("sheet").hidden) return;
+  const ch = chars[0];
+  el("bagTitle").textContent = "Inventory: " + ch.bag + "/" + CAP + " apples";
+  if (el("slots").dataset.n !== String(ch.bag)) {
+    el("slots").dataset.n = ch.bag;
+    el("slots").innerHTML = Array.from({ length: CAP }, (_, i) => "<i>" + (i < ch.bag ? "🍎" : "") + "</i>").join("");
+  }
+  el("items").textContent = "🪵 " + ch.inv.wood + "   🪨 " + ch.inv.stone + "   🪓 " + (ch.inv.axe ? "✔" : "–") + "   ⛏️ " + (ch.inv.pickaxe ? "✔" : "–") + "   Table " + (ch.mem.table ? "✔" : "–") + "   🗡️ " + (ch.inv.sword ? "✔" : "–") + "   🐟 " + ch.inv.fish + "   🌱 " + ch.inv.seed + "   🔥 " + (ch.mem.campfire ? "✔" : "–") + "   🏠 " + (house ? "✔" : "–") + "   🛏️ " + (ch.mem.bed ? "✔" : "–");
+  el("give").disabled = ch.bag >= CAP || ch.dead;
+}
+function suggest(text) {
+  const ch = chars[0];
+  if (!text.trim()) return;
+  if (!ch.ai) { el("note").textContent = "Connect his AI first (button 1)."; return; }
+  if (ch.job?.kind === "sleep") ch.job = null;
+  ch.heard = text.trim(); ch.urgent = true; ch.nextAsk = 0;
+  el("note").textContent = "Sent. He decides whether to follow it.";
+  el("idea").value = "";
+}
+
 function updateMemPanel() {
   const left = Math.ceil(PHASE - clock);
   el("mem").textContent = (night ? "🌙 Night " : "☀️ Day ") + dayNo + "  " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") + "\n" + chars.map(ch =>
@@ -568,6 +769,7 @@ requestAnimationFrame(function loop(now) {
   for (const ch of chars) update(ch, dt);
   draw();
   updateMemPanel();
+  updateSheet();
   requestAnimationFrame(loop);
 });
 </script>
