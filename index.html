@@ -66,6 +66,7 @@ const flowers = Array.from({ length: 120 }, () => [rand() * MAP, rand() * MAP, [
 let fallenApples = [];
 
 let house = null;
+const SIGHT = 220;
 function onWall(x, y) {
   if (!house) return false;
   const dx = x - house.x, dy = y - house.y, ax = Math.abs(dx), ay = Math.abs(dy);
@@ -117,7 +118,7 @@ function makeChar(id, startX, startY, skin, name) {
     health: 100, food: 100, running: false,
     wanderTarget: null, job: null, ai: false, busy: false, calls: 0, nextAsk: 0,
     heard: "", bubble: "", bubbleUntil: 0, url: "", pass: "", provider: "", skin,
-    punchUntil: 0, dead: false, score: 0, lessons: [], urgent: false, queue: [], holdUntil: 0, ms: 0, inv: { wood: 0, stone: 0, axe: 0, pickaxe: 0, sword: 0, fish: 0, seed: 0 }, bag: 0, mem: { notes: [], lessons: [], deaths: 0, kills: 0, best: 0, score: 0 }, born: 0, diedAt: 0, lastHit: -1e9, fightStart: -1e9,
+    punchUntil: 0, dead: false, score: 0, lessons: [], urgent: false, queue: [], holdUntil: 0, ms: 0, seen: new Set(), lookedAt: 0, inv: { wood: 0, stone: 0, axe: 0, pickaxe: 0, sword: 0, fish: 0, seed: 0 }, bag: 0, mem: { notes: [], lessons: [], deaths: 0, kills: 0, best: 0, score: 0 }, born: 0, diedAt: 0, lastHit: -1e9, fightStart: -1e9,
   };
   try { ch.url = localStorage.getItem("server" + id) || ""; ch.pass = localStorage.getItem("pass" + id) || ""; } catch {}
   return ch;
@@ -168,7 +169,7 @@ function nearestTree(ch) {
   return best;
 }
 function nearestFallenApple(ch) {
-  let best = null, bestD = Infinity;
+  let best = null, bestD = SIGHT;
   for (const a of fallenApples) {
     const d = Math.hypot(ch.x - a.x, ch.y - a.y);
     if (d < bestD) { bestD = d; best = a; }
@@ -346,8 +347,9 @@ function doTask(ch, text) {
     if (dist(ch, r) >= 60) return goTo(ch, r.x + (ch.x < r.x ? -50 : 50), r.y, text);
     work(ch, r, 5, () => { for (let i = 0; i < 3; i++) drop("stone", r.x, r.y, 130); });
   } else if (text.startsWith("collect")) {
-    const type = text.split(" ")[1], o = closest(ch, items.filter(i => i.type === type));
-    if (!o || ch.inv[type] >= 20) return;
+    const type = text.split(" ")[1], o = closest(ch, items.filter(i => i.type === type && dist(ch, i) <= SIGHT));
+    if (!o) return logEvent(ch.name + " sees no " + type + " nearby, must explore");
+    if (ch.inv[type] >= 20) return logEvent(ch.name + " cannot carry more " + type);
     if (dist(ch, o) >= 40) return goTo(ch, o.x, o.y, text);
     items.splice(items.indexOf(o), 1); ch.inv[type]++;
     logEvent(ch.name + " picked up " + type + " (" + ch.inv[type] + ")");
@@ -385,6 +387,41 @@ function doTask(ch, text) {
     if (name === "house") { house = spot; if (!inHouse(ch)) goTo(ch, spot.x, spot.y); }
     feedback(ch, name === "table" ? 10 : 15, "you crafted a " + name);
     saveMemory(ch);
+  }
+}
+
+// ---------- sight radius ----------
+function visible(ch) {
+  const list = [];
+  const add = (ref, what) => { if (dist(ch, ref) <= SIGHT) list.push({ ref, what, d: dist(ch, ref) }); };
+  zombies.forEach(z => add(z, "zombie"));
+  items.forEach(i => add(i, i.type));
+  fallenApples.forEach(a => add(a, "apple"));
+  trees.forEach(t => add(t, t.apples ? "apple tree" : "bare tree"));
+  stumps.filter(t => t.seed).forEach(t => add(t, "sapling"));
+  rocks.forEach(r => add(r, "big rock"));
+  add({ x: pond.x + (ch.x < pond.x ? -pond.rx : pond.rx), y: pond.y }, "pond");
+  return list.sort((a, b) => a.d - b.d);
+}
+const compass = (ch, o) => ["E", "SE", "S", "SW", "W", "NW", "N", "NE"][Math.round(Math.atan2(o.y - ch.y, o.x - ch.x) / (Math.PI / 4) + 8) % 8];
+function report(ch) {
+  const groups = {};
+  for (const v of visible(ch)) (groups[v.what] ||= []).push(Math.round(v.d) + " " + compass(ch, v.ref));
+  return Object.entries(groups).map(([what, l]) => what + " x" + l.length + " (nearest " + l.slice(0, 3).join(", ") + ")").join("; ") || "nothing";
+}
+function detect(ch) {
+  if (ch.dead) return;
+  // picks up whatever he walks over
+  for (const i of items.filter(i => dist(ch, i) < 30 && ch.inv[i.type] < 20)) { items.splice(items.indexOf(i), 1); ch.inv[i.type]++; }
+  if (ch.bag < CAP && fallenApples.some(a => dist(ch, a) < 30)) doCollect(ch);
+  const now = performance.now();
+  if (now - ch.lookedAt < 500) return;
+  ch.lookedAt = now;
+  const list = visible(ch), fresh = list.filter(v => !ch.seen.has(v.ref) && v.what !== "pond");
+  ch.seen = new Set(list.map(v => v.ref));
+  // something useful or dangerous came into view: ask the AI now (max once per 4s)
+  if (fresh.some(v => ["zombie", "wood", "stone", "apple"].includes(v.what)) && now - (ch.alerted || 0) > 4000) {
+    ch.alerted = now; ch.urgent = true;
   }
 }
 
@@ -521,14 +558,12 @@ async function think(ch) {
   const message = ch.heard; ch.heard = "";
   const rules = 'You are a lone human-like character in a 2D survival game. Survive as long as possible and get the highest score. ' +
     'Reply ONLY with JSON: {"say":"a short thought, under 12 words, or empty","commands":["next 5 commands, in order"],"remember":"one useful lesson for your future lives, or empty"}. ' +
-    'Commands: walk, run, "punch tree" (knocks down an apple), "collect apple" (store in bag, max 20), "eat apple" (from bag, else from ground), attack (chase the nearest zombie, 3 hits kill it), flee, talk, "chop tree" (by hand, faster with axe, drops wood), "collect wood", "collect stone", "craft table" (4 wood), "craft axe" (3 wood, 2 stone, at table), "craft pickaxe" (2 wood, 3 stone, at table), "mine rock" (needs pickaxe), "craft sword" (2 wood, 4 stone, at table; kills faster), "craft campfire" (3 wood, 3 stone; keeps zombies away), "craft house" (12 wood, 6 stone; walls and door, zombies cannot enter), "craft bed" (5 wood, needs house), "go home", "sleep" (night only; heals, passes time), "fish", "eat fish" (big food), "plant seed" (seeds come from eating apples; grows a tree). Choose freely what to do. ' +
+    'Commands: walk, run, "punch tree" (knocks down an apple), "collect apple" (store in bag, max 20), "eat apple" (from bag, else from ground), attack (chase the nearest zombie, 3 hits kill it), flee, talk, "chop tree" (by hand, faster with axe, drops wood), "collect wood", "collect stone", "craft table" (4 wood), "craft axe" (3 wood, 2 stone, at table), "craft pickaxe" (2 wood, 3 stone, at table), "mine rock" (needs pickaxe), "craft sword" (2 wood, 4 stone, at table; kills faster), "craft campfire" (3 wood, 3 stone; keeps zombies away), "craft house" (12 wood, 6 stone; walls and door, zombies cannot enter), "craft bed" (5 wood, needs house), "go home", "sleep" (night only; heals, passes time), "fish", "eat fish" (big food), "plant seed" (seeds come from eating apples; grows a tree). Choose freely what to do. You only know what is inside your sight radius; "collect" works on visible things, so walk to explore if you see none. ' +
     'Food drains over time; at 0 your health drains. Day and night swap every 10 minutes; zombies spawn at night, so gather food by day. Your memory lasts after death: use it.';
   const tree = nearestTree(ch), apple = nearestFallenApple(ch);
   const state = "Health " + Math.round(ch.health) + "/100, food " + Math.round(ch.food) + "/100, apples in bag " + ch.bag + "/" + CAP +
     "\nTime: " + (night ? "NIGHT" : "DAY") + " " + dayNo + ", " + Math.round(PHASE - clock) + "s left" +
-    "\nNearest tree with apples: " + (tree ? Math.round(dist(ch, tree)) + " away" : "none") +
-    "\nNearest apple on ground: " + (apple ? Math.round(dist(ch, apple)) + " away" : "none") +
-    "\nNearest zombies: " + (zombies.slice().sort((x, y) => dist(ch, x) - dist(ch, y)).slice(0, 3).map(z => Math.round(dist(ch, z)) + " away").join(", ") || "none") +
+    "\nYou can see (within " + SIGHT + "): " + report(ch) +
     "\nInventory: wood " + ch.inv.wood + ", stone " + ch.inv.stone + ", axe " + (ch.inv.axe ? "yes" : "no") + ", pickaxe " + (ch.inv.pickaxe ? "yes" : "no") +
     "\nCrafting table: " + (ch.mem.table ? "built" : "none") + ", sword " + (ch.inv.sword ? "yes" : "no") + ", fish " + ch.inv.fish + ", seeds " + ch.inv.seed + ", campfire " + (ch.mem.campfire ? "built" : "none") + ", house " + (house ? (inHouse(ch) ? "built, you are inside" : "built") : "none") + ", bed " + (ch.mem.bed ? "yes" : "no") + ". Can craft now: " + (Object.keys(RECIPES).filter(n => canCraft(ch, n)).join(", ") || "nothing") +
     "\nDoing now: " + (ch.job ? ch.job.kind : "nothing") +
@@ -714,6 +749,10 @@ function draw() {
     oval(fire.x, fire.y, 16, 12, "#5a3a20");
     oval(fire.x, fire.y - 6, 8, 12 + Math.sin(performance.now() / 90) * 3, "#ff8a1f"); oval(fire.x, fire.y - 3, 4, 7, "#ffe066");
   }
+  for (const ch of chars) {
+    g.strokeStyle = "#ffffff55"; g.lineWidth = 2; g.setLineDash([8, 8]);
+    g.beginPath(); g.arc(ch.x, ch.y, SIGHT, 0, 7); g.stroke(); g.setLineDash([]);
+  }
   for (const ch of chars) drawChar(ch);
 
   for (const a of fallenApples) {
@@ -766,7 +805,7 @@ let last = performance.now();
 requestAnimationFrame(function loop(now) {
   const dt = Math.min(.05, (now - last) / 1000); last = now;
   updateWorld(dt);
-  for (const ch of chars) update(ch, dt);
+  for (const ch of chars) { update(ch, dt); detect(ch); }
   draw();
   updateMemPanel();
   updateSheet();
