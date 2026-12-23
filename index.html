@@ -60,13 +60,14 @@ const fit = {
   "Inswing": [.9, .6, .2, .3, .8, .2, .3], "Slower ball": [.7, .6, .5, .6, .6, .7, .9],
   "Off spin": [.8, .6, .4, .5, .7, .9, .8]
 };
-let plan = null, note = "";
+let plan = null, note = "", timed = "";
+const lines = { off: .3, stumps: 0, leg: -.3 }; // metres from middle stump
 let state = "ready", type, wasHit, bounced, stumpsDown = false, zoom = 1, cam = { x: CX, y: CY };
 
 function bowl() {
   if (state !== "ready" && state !== "over") return;
   fielders.forEach((f, i) => { f.x = home[i][0]; f.y = home[i][1]; });
-  bowler.y = relY - 190; stumpsDown = false; sw = null; wasHit = bounced = false; plan = null; note = "";
+  bowler.y = relY - 190; stumpsDown = false; sw = null; wasHit = bounced = false; plan = null; note = ""; timed = "";
   type = match.ball;
   state = "run"; info.textContent = "Running in...";
 }
@@ -75,7 +76,8 @@ function makePlan({ guess, shot, attack }) {
   const suits = fit[type][Object.keys(shots).indexOf(shot)];
   // fooled by pace: expecting a faster ball makes the swing early, a slower one makes it late
   const fooled = (1 / types[type].kmh - 1 / types[guess].kmh) * 18 * 25;
-  const err = Math.max(-.25, Math.min(.25, fooled + (guess === type ? 0 : noise() * .09) + noise() * (.025 + (1 - suits) * .09 + attack * .012)));
+  const wrongSide = (match.line === "off" && ["Flick", "Pull", "Sweep"].includes(shot)) || (match.line === "leg" && ["Cut", "Drive"].includes(shot));
+  const err = Math.max(-.25, Math.min(.25, fooled + (guess === type ? 0 : noise() * .09) + noise() * (.025 + (1 - suits) * .09 + attack * .012 + (wrongSide ? .07 : 0))));
   return { name: shot, guess, attack, err };
 }
 // swing clock: s = 0 is the moment the bat reaches the hitting point
@@ -85,7 +87,7 @@ function release() {
   const t = types[type], speed = t.kmh / 3.6 * M, jitter = () => Math.random() - .5;
   Object.assign(ball, { x: bowler.x, y: relY, z: 2.2 * M });
   const by = stumpY - (t.len + jitter() * .6) * M, time = (by - relY) / speed;
-  const acc = (t.swing || 0) * M, aim = CX + jitter() * .2 * M - (t.turn || 0) * M * .1;
+  const acc = (t.swing || 0) * M, aim = CX + (lines[match.line] + jitter() * .2 - (t.turn || 0) * .1) * M;
   ball.vy = speed; ball.vx = (aim - ball.x) / time - acc * time / 2; ball.acc = acc; ball.turn = (t.turn || 0) * M;
   ball.vz = (G * time * time / 2 - ball.z) / time; // lands exactly on the chosen length
   state = "live"; info.textContent = type + " · " + t.kmh + " km/h";
@@ -95,6 +97,7 @@ function end(text) { state = "over"; info.textContent = (note || type) + " · " 
 function contact() {
   const { name, err, attack, guess } = plan, shot = shots[name], off = Math.abs(err);
   const timing = off < .04 ? "Perfect" : off < .09 ? "Good" : off < .16 ? "Edge" : err > 0 ? "Too early" : "Too late";
+  timed = timing + (off < .04 ? "" : ` by ${Math.round(off * 1000)} ms ${err > 0 ? "early" : "late"}`) + (off >= .16 ? ", missed" : "");
   note = name + " · " + timing + (guess && guess !== type ? " · fooled" : ""); plan = null;
   if (off >= .16) { info.textContent = note; return; } // missed, the ball carries on
   wasHit = true; bounced = false;
@@ -200,6 +203,16 @@ function draw(dt) {
 }
 // ---- AI brains and scoreboard ----
 let match = null, ai = false;
+let mem = { A: { bat: [], bowl: [] }, B: { bat: [], bowl: [] } };
+try { mem = JSON.parse(localStorage.getItem("memory")) || mem; } catch {}
+function remember(result) {
+  const m = match, bat = m.teams[m.inn].name, bowl = m.teams[1 - m.inn].name;
+  const d = `${type} on ${m.line} line, ${types[type].len} m from stumps`, shot = `${m.call.shot} attack ${m.call.attack}`;
+  mem[bat].bat.push(`${d}; you expected ${m.call.guess}, played ${shot}; timing: ${timed || "no swing"}; ${result}`);
+  mem[bowl].bowl.push(`you bowled ${d}; batter played ${shot}; batter timing: ${timed || "no swing"}; ${result}`);
+  for (const [n, k] of [[bat, "bat"], [bowl, "bowl"]]) mem[n][k] = mem[n][k].slice(-30);
+  try { localStorage.setItem("memory", JSON.stringify(mem)); } catch {}
+}
 function setAI(on) { ai = on; $("open").textContent = on ? "AI on" : "AI off"; $("open").classList.toggle("on", on); }
 const ready = async () => { while (!ai) await wait(500); };
 const $ = id => document.getElementById(id), balls = Object.keys(types), shotNames = Object.keys(shots);
@@ -223,7 +236,7 @@ async function ask(prompt_, fast) {
   } finally { clearTimeout(timer); }
 }
 
-// one call plans one over. No built-in brain: if the AI fails, the game waits and asks again
+// one call plans one ball. No built-in brain: if the AI fails, the game waits and asks again
 async function brain(team, prompt_, check) {
   for (;;) {
     await ready();
@@ -232,7 +245,7 @@ async function brain(team, prompt_, check) {
       const { list, by } = await ask(prompt_), good = list.filter(check);
       if (!good.length) throw new Error("unclear answer");
       team.status = by; if (ai) $("open").textContent = "AI on · " + by;
-      return Array.from({ length: 6 }, (_, i) => good[i % good.length]);
+      return good[0];
     } catch (e) {
       // a bad reply is tried again; a server problem turns the AI off and says why
       const retry = e instanceof SyntaxError || e.message === "unclear answer";
@@ -242,13 +255,14 @@ async function brain(team, prompt_, check) {
     }
   }
 }
-async function planOver(batting, bowling, history, situation) {
-  const past = history.length ? history.join("; ") : "none yet";
-  const bowl6 = await brain(bowling, `You are a cricket bowler planning the next over. ${situation} Balls so far (ball, shot, result): ${past}. Choose 6 deliveries from ${JSON.stringify(balls)}. Vary them to fool the batter. Reply with only a JSON array of 6 names.`,
-    x => balls.includes(x));
-  const bat6 = await brain(batting, `You are a cricket batter planning the next over. You cannot see the bowler's choices. ${situation} Balls so far (ball, shot, result): ${past}. For each of 6 balls guess the delivery from ${JSON.stringify(balls)}, pick a shot from ${JSON.stringify(shotNames)} and attack 0 (safe), 1 or 2 (big hit). Reply with only a JSON array of 6 objects like {"guess":"Yorker","shot":"Flick","attack":1}.`,
-    x => x && balls.includes(x.guess) && shotNames.includes(x.shot) && [0, 1, 2].includes(x.attack));
-  return bowl6.map((b, i) => ({ ball: b, call: bat6[i] }));
+async function planBall(batting, bowling, situation) {
+  const past = list => list.length ? list.join(" | ") : "nothing yet";
+  // both decide at once, neither sees the other
+  const [d, call] = await Promise.all([brain(bowling, `You are a ruthless, attacking cricket bowler hunting wickets. ${situation} Your notebook of past balls, oldest first, including earlier matches: ${past(mem[bowling.name].bowl)}. First work out which shots and timing mistakes this batter repeats, then set traps: build a pattern and break it, change pace, length and line. Deliveries: ${JSON.stringify(balls)}. Lines: ${JSON.stringify(Object.keys(lines))}. Reply with only a JSON array holding 1 object like [{"ball":"Yorker","line":"off"}].`,
+    x => x && balls.includes(x.ball) && x.line in lines),
+  brain(batting, `You are an aggressive cricket batter who wants to dominate. You cannot see what the bowler will bowl next. ${situation} Your notebook of past balls, oldest first, including earlier matches: ${past(mem[batting.name].bat)}. First work out what you got wrong (early, late, fooled, wrong shot for the line) and what this bowler likes to do, then fix it. Cut and Drive suit the off side; Flick, Pull and Sweep suit the leg side. For the next ball guess the delivery from ${JSON.stringify(balls)}, pick a shot from ${JSON.stringify(shotNames)} and attack 0 (safe), 1 or 2 (big hit). Take risks when you can, but do not throw your wicket away. Reply with only a JSON array holding 1 object like [{"guess":"Yorker","shot":"Flick","attack":1}].`,
+    x => x && balls.includes(x.guess) && shotNames.includes(x.shot) && [0, 1, 2].includes(x.attack))]);
+  return { ball: d.ball, line: d.line, call };
 }
 
 function board() {
@@ -261,9 +275,12 @@ function score(result) {
   const out = /BOWLED|CAUGHT/.test(result);
   const runs = out ? 0 : result === "FOUR!" ? 4 : result === "SIX!" ? 6 : !wasHit ? 0 : d < 15 ? 0 : d < 35 ? 1 : d < 50 ? 2 : 3;
   m.runs += runs; m.wkts += out; m.balls++;
+  remember(out ? "OUT, " + result : runs + " runs");
   m.history.push(`${type}, ${m.call.shot}, ${out ? "OUT" : runs + " runs"}`);
   m.last = `${info.textContent} · ${out ? "OUT" : runs + (runs === 1 ? " run" : " runs")}`;
-  board(); react(`${type} bowled, batter played ${m.call.shot} after expecting ${m.call.guess}, result: ${out ? result : runs + " runs"}. Details: ${m.last}`).then(() => setTimeout(nextBall, 3500));
+  board();
+  if (!inningsDone(m)) m.next = fetchBall(); // they think while the reactions show
+  react(`${type} bowled, batter played ${m.call.shot} after expecting ${m.call.guess}, result: ${out ? result : runs + " runs"}. Details: ${m.last}`).then(() => setTimeout(nextBall, 3500));
 }
 // second call: both players are told what happened and say how they feel
 let talk = null, said = [];
@@ -292,10 +309,10 @@ function bubbles() {
   });
 }
 const inningsDone = m => m.balls >= m.overs * 6 || m.wkts >= 10 || (m.inn && m.runs >= m.target);
-function fetchOver() {
+function fetchBall() {
   const m = match, left = m.overs * 6 - m.balls;
-  const situation = `Score ${m.runs}/${m.wkts}, ${left} balls left.` + (m.inn ? ` Target ${m.target}.` : "");
-  return planOver(m.teams[m.inn], m.teams[1 - m.inn], m.history.slice(-12), situation);
+  const situation = `Score ${m.runs}/${m.wkts}, ${left} balls left. This is ball ${m.balls % 6 + 1} of the over.` + (m.inn ? ` Target ${m.target}.` : "");
+  return planBall(m.teams[m.inn], m.teams[1 - m.inn], situation);
 }
 async function nextBall() {
   await ready();
@@ -306,22 +323,17 @@ async function nextBall() {
       info.innerHTML = `${res}<br><small>A ${m.target - 1} · B ${m.runs}/${m.wkts}</small>`;
       m.done = true; setAI(false); return;
     }
-    Object.assign(m, { inn: 1, target: m.runs + 1, runs: 0, wkts: 0, balls: 0, history: [], queue: [], next: null, last: "Innings break" });
+    Object.assign(m, { inn: 1, target: m.runs + 1, runs: 0, wkts: 0, balls: 0, history: [], next: null, last: "Innings break" });
     board(); await wait(2500);
   }
-  if (!m.queue.length) {
-    if (!m.next) m.next = fetchOver();
-    m.last = "Waiting for the AI…"; board();
-    m.queue = await m.next; m.next = null;
-  }
-  Object.assign(m, m.queue.shift()); talk = null; bowl(); board();
-  // ask for the following over while this one is still being played
-  if (!m.queue.length && m.balls + 1 < m.overs * 6) m.next = fetchOver();
+  if (!m.next) m.next = fetchBall();
+  m.last = "Waiting for the AI…"; board();
+  Object.assign(m, await m.next); m.next = null; talk = null; bowl(); board();
 }
 
 function startMatch() {
   const teams = ["A", "B"].map(name => ({ name, status: "connecting" }));
-  match = { teams, overs: OVERS, inn: 0, runs: 0, wkts: 0, balls: 0, target: 0, history: [], queue: [], next: null, last: "" };
+  match = { teams, overs: OVERS, inn: 0, runs: 0, wkts: 0, balls: 0, target: 0, history: [], next: null, last: "" };
   said = []; state = "ready"; nextBall();
 }
 for (const id of ["server"]) try { $(id).value = localStorage.getItem(id) || ""; } catch {}
