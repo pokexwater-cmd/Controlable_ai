@@ -1,0 +1,341 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Little World</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#6fae4e;touch-action:none;font-family:system-ui,sans-serif;user-select:none}
+canvas{display:block}
+.btn{position:fixed;width:76px;height:76px;border-radius:50%;border:3px solid #fff;background:#2d3b55cc;color:#fff;font-size:16px;font-weight:700;touch-action:none}
+#jump{right:22px;bottom:calc(34px + env(safe-area-inset-bottom))}
+#run{right:112px;bottom:calc(22px + env(safe-area-inset-bottom))}
+#grab{right:22px;bottom:calc(122px + env(safe-area-inset-bottom))}
+#tasks{position:fixed;left:10px;top:calc(10px + env(safe-area-inset-top));background:#2d3b55dd;color:#fff;padding:10px 14px;border-radius:12px;font-size:14px;line-height:1.6;pointer-events:none;white-space:pre-line}
+#bar{position:fixed;left:10px;right:10px;top:calc(126px + env(safe-area-inset-top));display:flex;gap:6px}
+#cmd{flex:1;min-width:0;padding:10px;border-radius:10px;border:2px solid #2d3b55;font-size:16px}
+#go{border:0;border-radius:10px;background:#2d3b55;color:#fff;padding:0 16px;font-weight:700}
+#mem{position:fixed;left:10px;top:calc(176px + env(safe-area-inset-top));color:#fff;text-shadow:0 1px 3px #000;font-size:13px;white-space:pre-line;pointer-events:none}
+#ai{border:0;border-radius:10px;background:#777;color:#fff;padding:0 12px;font-weight:700}
+#ai.on{background:#e8632c}
+#setup{position:fixed;inset:auto 20px;top:30%;background:#2d3b55;color:#fff;padding:16px;border-radius:14px;z-index:2}
+#setup input{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:10px;font-size:16px;border-radius:8px;border:0}
+#setup button{padding:10px 16px;border:0;border-radius:8px;font-weight:700}
+#run.on{background:#e8632c}
+</style>
+<canvas id="c"></canvas>
+<div id="tasks"></div>
+<div id="bar"><input id="cmd" placeholder="go ball, pick up, go basket, drop" autocomplete="off"><button id="go">Go</button><button id="ai">AI off</button></div>
+<div id="setup" hidden>Connect the AI brain<input id="url" placeholder="https://your-server.onrender.com"><input id="pass" type="password" placeholder="Server password"><button id="start">Start AI</button> <button id="close">Cancel</button></div>
+<div id="mem"></div>
+<button class="btn" id="grab">Pick up</button>
+<button class="btn" id="run">Run</button>
+<button class="btn" id="jump">Jump</button>
+<script>
+const c = document.getElementById("c"), g = c.getContext("2d");
+let W, H;
+function size() {
+  const d = devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  c.width = W * d; c.height = H * d;
+  c.style.width = W + "px"; c.style.height = H + "px";
+  g.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener("resize", size); size();
+
+const MAP = 1600;
+let seed = 7;
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const pond = { x: 1130, y: 520, rx: 190, ry: 130 };
+const trees = [[300,300],[470,220],[240,620],[1350,260],[1420,900],[1250,1300],[380,1250],[560,1380],[900,240],[200,1000],[1050,1050]].map(([x,y]) => ({ x, y, r: 46 + rand() * 18 }));
+const rocks = [[650,520],[980,900],[520,960],[1300,700]].map(([x,y]) => ({ x, y, r: 24 }));
+const tufts = Array.from({ length: 700 }, () => [rand() * MAP, rand() * MAP]);
+const flowers = Array.from({ length: 120 }, () => [rand() * MAP, rand() * MAP, ["#fff", "#ffd83d", "#ff7aa8"][rand() * 3 | 0]]);
+
+const p = { x: 800, y: 800, angle: Math.PI / 2, step: 0, z: 0, vz: 0, moving: false };
+const input = { x: 0, y: 0, run: false };
+const keys = {};
+let stick = null;
+
+const ball = { x: 620, y: 780, held: false };
+const basket = { x: 1000, y: 980, r: 34 };
+const flag = { x: 1450, y: 760 };
+const log = { x: 520, y: 815, w: 26, h: 150 };
+const done = [false, false, false];
+const names = ["Put the ball in the basket", "Run to the flag", "Jump over the log"];
+let logSide = 0;
+const taskBox = document.getElementById("tasks"), grabBtn = document.getElementById("grab");
+function showTasks() {
+  taskBox.textContent = names.map((n, i) => (done[i] ? "✅ " : "⬜ ") + n).join("\n") + (done.every(Boolean) ? "\nAll tasks done!" : "");
+}
+function finish(i) { if (!done[i]) { done[i] = true; showTasks(); } }
+function grab() {
+  if (ball.held) {
+    ball.held = false;
+    ball.x = p.x + Math.cos(p.angle) * 26; ball.y = p.y + Math.sin(p.angle) * 26;
+    if (blocked(ball.x, ball.y)) { ball.x = p.x; ball.y = p.y; }
+    if (Math.hypot(ball.x - basket.x, ball.y - basket.y) < basket.r + 14) { ball.x = basket.x; ball.y = basket.y; finish(0); }
+  } else if (p.z === 0 && Math.hypot(p.x - ball.x, p.y - ball.y) < 45) ball.held = true;
+  grabBtn.textContent = ball.held ? "Drop" : "Pick up";
+}
+grabBtn.onpointerdown = grab;
+addEventListener("keydown", e => { if (e.code === "KeyE" && !e.repeat && e.target.id !== "cmd") grab(); });
+showTasks();
+function jump() { if (p.z === 0) p.vz = 330; }
+addEventListener("keydown", e => { if (e.target.id === "cmd") return; keys[e.code] = true; if (e.code === "Space") { e.preventDefault(); jump(); } });
+addEventListener("keyup", e => keys[e.code] = false);
+document.getElementById("jump").onpointerdown = jump;
+const runBtn = document.getElementById("run");
+runBtn.onpointerdown = () => { input.run = !input.run; runBtn.classList.toggle("on", input.run); };
+
+c.onpointerdown = e => { if (!stick) { stick = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }; c.setPointerCapture(e.pointerId); } };
+c.onpointermove = e => {
+  if (!stick || e.pointerId !== stick.id) return;
+  let dx = e.clientX - stick.x, dy = e.clientY - stick.y;
+  const l = Math.hypot(dx, dy);
+  if (l > 55) { dx *= 55 / l; dy *= 55 / l; }
+  stick.dx = dx; stick.dy = dy;
+};
+c.onpointerup = c.onpointercancel = e => { if (stick && e.pointerId === stick.id) stick = null; };
+
+function blocked(x, y) {
+  if (x < 30 || y < 30 || x > MAP - 30 || y > MAP - 30) return true;
+  if (((x - pond.x) / (pond.rx + 12)) ** 2 + ((y - pond.y) / (pond.ry + 12)) ** 2 < 1) return true;
+  if (trees.some(t => Math.hypot(x - t.x, y - t.y) < t.r * .45 + 14)) return true;
+  // rocks and the log can be jumped over
+  if (p.z < 14 && Math.abs(x - log.x) < log.w / 2 + 10 && Math.abs(y - log.y) < log.h / 2 + 8) return true;
+  return p.z < 20 && rocks.some(r => Math.hypot(x - r.x, y - r.y) < r.r + 10);
+}
+
+function update(dt) {
+  input.x = stick ? stick.dx / 55 : ((keys.KeyD || keys.ArrowRight) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft) ? 1 : 0);
+  input.y = stick ? stick.dy / 55 : ((keys.KeyS || keys.ArrowDown) ? 1 : 0) - ((keys.KeyW || keys.ArrowUp) ? 1 : 0);
+  if (input.x || input.y) { queue = []; job = null; } // you take over
+  else autopilot(dt);
+  const l = Math.hypot(input.x, input.y);
+  p.moving = l > .15;
+  if (p.moving) {
+    const speed = (input.run || keys.ShiftLeft || job?.run ? 270 : 140) * Math.min(1, l);
+    const vx = input.x / l * speed * dt, vy = input.y / l * speed * dt;
+    p.angle = Math.atan2(vy, vx);
+    if (!blocked(p.x + vx, p.y)) p.x += vx;
+    if (!blocked(p.x, p.y + vy)) p.y += vy;
+    p.step += speed * dt / 16;
+  }
+  if (p.z > 0 || p.vz > 0) {
+    p.z += p.vz * dt; p.vz -= 900 * dt;
+    if (p.z <= 0) {
+      p.z = p.vz = 0;
+      const r = rocks.find(r => Math.hypot(p.x - r.x, p.y - r.y) < r.r + 10);
+      if (r) { // landed on a rock: slide off
+        const a = Math.atan2(p.y - r.y, p.x - r.x);
+        p.x = r.x + Math.cos(a) * (r.r + 11); p.y = r.y + Math.sin(a) * (r.r + 11);
+      }
+    }
+  }
+}
+
+function checkTasks() {
+  if (Math.hypot(p.x - flag.x, p.y - flag.y) < 45 && p.moving && (input.run || keys.ShiftLeft || job?.run)) finish(1);
+  const nearLog = Math.abs(p.y - log.y) < log.h / 2 + 8;
+  const side = p.x < log.x - log.w / 2 - 8 ? -1 : p.x > log.x + log.w / 2 + 8 ? 1 : 0;
+  if (!nearLog) logSide = 0;
+  else if (side) { if (logSide && side !== logSide) finish(2); logSide = side; }
+}
+
+// ---------- commands ----------
+let queue = [], job = null;
+const memory = []; // last 20 actions only
+function remember(text, ok) {
+  memory.push(text + (ok ? ": done" : ": failed"));
+  if (memory.length > 20) memory.shift();
+  document.getElementById("mem").textContent = memory.slice(-4).join("\n");
+}
+function findPath(tx, ty) {
+  const C = 20, N = MAP / C, at = i => [(i % N) * C + 10, (i / N | 0) * C + 10];
+  const cell = (x, y) => (y / C | 0) * N + (x / C | 0);
+  const start = cell(p.x, p.y), from = new Map([[start, null]]), open = [start];
+  for (let k = 0; k < open.length; k++) {
+    const i = open[k], [x, y] = at(i);
+    if (Math.hypot(x - tx, y - ty) <= 20) {
+      const path = [];
+      for (let j = i; j !== start; j = from.get(j)) path.unshift(at(j));
+      return path;
+    }
+    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) {
+      const nx = x + dx * C, ny = y + dy * C;
+      if (blocked(nx, ny) || (dx && dy && (blocked(nx, y) || blocked(x, ny)))) continue;
+      const n = cell(nx, ny);
+      if (!from.has(n)) { from.set(n, i); open.push(n); }
+    }
+  }
+  return null;
+}
+function startJob(text) {
+  const places = { "go ball": ball, "go basket": basket, "go flag": flag, "run flag": flag, "go log": { x: log.x - 40, y: log.y } };
+  if (places[text]) {
+    const path = findPath(places[text].x, places[text].y);
+    if (!path) return remember(text, false);
+    job = { text, path, run: text === "run flag", time: 0 };
+  } else if (text === "jump log") {
+    const side = p.x < log.x ? -1 : 1;
+    const path = findPath(log.x + side * 40, log.y);
+    if (!path) return remember(text, false);
+    job = { text, path, leap: [log.x - side * 40, log.y], time: 0 };
+  } else if (text === "pick up" || text === "drop") {
+    const want = text === "pick up";
+    if (ball.held === want) return remember(text, false);
+    grab(); remember(text, ball.held === want);
+  } else if (text === "jump") { jump(); remember(text, true); }
+  else remember(text + " (unknown)", false);
+}
+function endJob(ok) { remember(job.text, ok); job = null; }
+function autopilot(dt) {
+  if (!job) { if (queue.length && p.z === 0) startJob(queue.shift()); return; }
+  job.time += dt;
+  if (job.time > 30) return endJob(false);
+  while (job.path.length && Math.hypot(job.path[0][0] - p.x, job.path[0][1] - p.y) < 10) job.path.shift();
+  if (!job.path.length) {
+    if (job.leap) { job.path = [job.leap]; job.leap = null; jump(); }
+    else if (p.z === 0) return endJob(true);
+    else return;
+  }
+  const [x, y] = job.path[0], d = Math.hypot(x - p.x, y - p.y);
+  input.x = (x - p.x) / d; input.y = (y - p.y) / d;
+}
+// ---------- AI brain ----------
+const el = id => document.getElementById(id);
+const known = ["go ball", "go basket", "go flag", "run flag", "go log", "jump log", "pick up", "drop", "jump"];
+let ai = false, busy = false, calls = 0, nextAsk = 0, heard = "", bubble = "", bubbleUntil = 0;
+try { el("url").value = localStorage.getItem("server") || ""; } catch {}
+function say(text, seconds = 5) { bubble = String(text).slice(0, 60); bubbleUntil = performance.now() + seconds * 1000; }
+function setAI(on) { ai = on; el("ai").textContent = on ? "AI on" : "AI off"; el("ai").classList.toggle("on", on); }
+el("ai").onclick = () => { if (ai) { setAI(false); queue = []; job = null; } else el("setup").hidden = false; };
+el("close").onclick = () => el("setup").hidden = true;
+el("start").onclick = () => {
+  if (!el("url").value || !el("pass").value) return;
+  try { localStorage.setItem("server", el("url").value); } catch {}
+  el("setup").hidden = true; calls = 0; nextAsk = 0; setAI(true);
+};
+async function think() {
+  if (!ai || busy || job || queue.length || p.z > 0 || performance.now() < nextAsk) return;
+  if (done.every(Boolean) && !heard) return;
+  if (calls >= 60) { setAI(false); return say("I need a rest (60 requests used)"); }
+  busy = true; calls++;
+  const message = heard; heard = "";
+  const rules = 'You are a small character in a 2D game. Reply ONLY with JSON: {"say":"under 8 words","command":"one command"}. Commands: ' + known.join(", ") +
+    '. Tasks: ball in basket = go ball, pick up, go basket, drop. Flag = run flag. Log = jump log. Pick only the NEXT command.';
+  const state = "Tasks left: " + (names.filter((n, i) => !done[i]).join("; ") || "none") +
+    "\nHolding ball: " + (ball.held ? "yes" : "no") +
+    "\nNear ball: " + (Math.hypot(p.x - ball.x, p.y - ball.y) < 45 ? "yes" : "no") +
+    "\nNear basket: " + (Math.hypot(p.x - basket.x, p.y - basket.y) < 45 ? "yes" : "no") +
+    "\nLast actions (oldest first):\n" + (memory.join("\n") || "none") +
+    (message ? "\nThe player says: " + message : "");
+  try {
+    const res = await fetch(el("url").value.trim().replace(/\/(chat)?$/, "") + "/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-password": el("pass").value },
+      body: JSON.stringify({ messages: [{ role: "system", content: rules }, { role: "user", content: state }] }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    const found = data.reply.replace(/<think>[\s\S]*?<\/think>/g, "").match(/\{[^{}]*\}/);
+    const answer = JSON.parse(found[0]);
+    if (ai) {
+      say(answer.say || "...");
+      el("ai").textContent = data.provider;
+      const command = String(answer.command).toLowerCase().trim();
+      if (known.includes(command)) queue.push(command);
+    }
+  } catch (e) {
+    if (e instanceof TypeError || e instanceof SyntaxError) say("Bad reply, trying again");
+    else { setAI(false); say(e.message || "AI error", 8); }
+  }
+  busy = false; nextAsk = performance.now() + 4000;
+}
+setInterval(think, 500);
+function send() {
+  const box = document.getElementById("cmd");
+  const parts = box.value.toLowerCase().split(",").map(t => t.trim()).filter(Boolean);
+  if (ai && !parts.every(t => known.includes(t))) { heard = box.value.slice(0, 100); nextAsk = 0; }
+  else queue.push(...parts);
+  box.value = ""; box.blur();
+}
+document.getElementById("go").onclick = send;
+document.getElementById("cmd").onkeydown = e => { if (e.key === "Enter") send(); };
+
+function oval(x, y, rx, ry, color, a = 0) {
+  g.fillStyle = color; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, 7); g.fill();
+}
+
+function drawPlayer() {
+  oval(p.x + 4, p.y + 8, 20 - p.z / 8, 14 - p.z / 12, "#0004");
+  g.save();
+  g.translate(p.x, p.y - p.z);
+  const s = 1 + p.z / 220;
+  g.scale(s, s);
+  g.rotate(p.angle);
+  const swing = p.moving && p.z === 0 ? Math.sin(p.step) * 11 : 0;
+  oval(swing, -8, 9, 6, "#3a2c2c"); oval(-swing, 8, 9, 6, "#3a2c2c");
+  oval(-swing * .8, -19, 7, 5, "#f2bd92"); oval(swing * .8, 19, 7, 5, "#f2bd92");
+  oval(0, 0, 13, 19, "#e8632c");
+  oval(-11, 0, 7, 12, "#2d3b55"); // backpack
+  oval(3, 0, 12, 12, "#f2bd92");
+  oval(0, 0, 12, 12.5, "#4a2a1c"); oval(7, -3, 7, 5, "#4a2a1c", .5);
+  oval(12, -4, 1.6, 1.6, "#222"); oval(12, 4, 1.6, 1.6, "#222");
+  g.restore();
+}
+
+function draw() {
+  const camX = p.x - W / 2, camY = p.y - H / 2;
+  g.fillStyle = "#3f7f3c"; g.fillRect(0, 0, W, H);
+  g.save(); g.translate(-camX, -camY);
+  g.fillStyle = "#74b852"; g.fillRect(0, 0, MAP, MAP);
+  g.strokeStyle = "#5c9c42"; g.lineWidth = 3;
+  for (const [x, y] of tufts) { g.beginPath(); g.moveTo(x - 5, y - 6); g.lineTo(x, y); g.lineTo(x + 5, y - 7); g.stroke(); }
+  g.lineCap = g.lineJoin = "round";
+  for (const [w, col] of [[96, "#b9935c"], [82, "#dcbb80"]]) {
+    g.lineWidth = w; g.strokeStyle = col; g.beginPath();
+    g.moveTo(0, 850); g.bezierCurveTo(500, 700, 1000, 1000, 1600, 800);
+    g.moveTo(800, 850); g.quadraticCurveTo(700, 1200, 820, 1600); g.stroke();
+  }
+  oval(pond.x, pond.y, pond.rx + 16, pond.ry + 16, "#e6d096");
+  oval(pond.x, pond.y, pond.rx, pond.ry, "#3f9fd1");
+  const t = performance.now() / 900;
+  for (let i = 0; i < 4; i++) oval(pond.x - 90 + i * 60 + Math.sin(t + i) * 10, pond.y - 40 + (i % 2) * 75, 26, 3, "#bfe9ff99");
+  for (const [x, y, col] of flowers) { oval(x, y, 5, 5, col); oval(x, y, 2, 2, "#e8a21a"); }
+  for (const r of rocks) { oval(r.x + 5, r.y + 7, r.r, r.r * .8, "#0003"); oval(r.x, r.y, r.r, r.r * .85, "#8d949c"); oval(r.x - 6, r.y - 7, r.r * .5, r.r * .35, "#b9c0c7"); }
+  oval(basket.x, basket.y, basket.r + 4, basket.r + 4, "#7a4a22");
+  oval(basket.x, basket.y, basket.r - 4, basket.r - 4, "#c8924e");
+  g.fillStyle = "#8a5a2e"; g.beginPath(); g.roundRect(log.x - log.w / 2, log.y - log.h / 2, log.w, log.h, 12); g.fill();
+  oval(log.x, log.y - log.h / 2 + 8, log.w / 2, 8, "#d8ab6c");
+  g.fillStyle = "#eee"; g.fillRect(flag.x - 3, flag.y - 60, 6, 62);
+  g.fillStyle = "#e23b3b"; g.beginPath(); g.moveTo(flag.x + 3, flag.y - 60); g.lineTo(flag.x + 44, flag.y - 46); g.lineTo(flag.x + 3, flag.y - 32); g.fill();
+  const drawBall = (x, y) => { oval(x, y, 11, 11, "#d92d2d"); oval(x - 4, y - 4, 4, 3, "#ffb3a8"); };
+  if (!ball.held) drawBall(ball.x, ball.y);
+  drawPlayer();
+  if (ball.held) drawBall(p.x + Math.cos(p.angle) * 20, p.y - p.z + Math.sin(p.angle) * 20);
+  for (const t of trees) {
+    g.globalAlpha = Math.hypot(p.x - t.x, p.y - t.y) < t.r + 10 ? .55 : 1;
+    oval(t.x + 16, t.y + 20, t.r, t.r * .85, "#0003");
+    oval(t.x, t.y, t.r, t.r, "#2f6b35");
+    oval(t.x - 8, t.y - 10, t.r * .74, t.r * .7, "#3f8a40");
+    oval(t.x - 16, t.y - 18, t.r * .38, t.r * .33, "#5aa84c");
+    g.globalAlpha = 1;
+  }
+  if (performance.now() < bubbleUntil) {
+    g.font = "bold 14px system-ui"; g.textAlign = "center";
+    const w = g.measureText(bubble).width + 20;
+    g.fillStyle = "#fff"; g.beginPath(); g.roundRect(p.x - w / 2, p.y - p.z - 62, w, 28, 10); g.fill();
+    g.fillStyle = "#222"; g.fillText(bubble, p.x, p.y - p.z - 43);
+  }
+  g.restore();
+  if (stick) { oval(stick.x, stick.y, 62, 62, "#ffffff44"); oval(stick.x + stick.dx, stick.y + stick.dy, 28, 28, "#ffffffcc"); }
+}
+
+let last = performance.now();
+requestAnimationFrame(function loop(now) {
+  update(Math.min(.05, (now - last) / 1000)); last = now;
+  checkTasks();
+  draw();
+  requestAnimationFrame(loop);
+});
+</script>
