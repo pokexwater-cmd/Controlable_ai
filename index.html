@@ -206,7 +206,7 @@ const $ = id => document.getElementById(id), balls = Object.keys(types), shotNam
 const any = a => a[Math.random() * a.length | 0], wait = ms => new Promise(r => setTimeout(r, ms));
 
 // your server holds the API keys and picks which one answers
-async function ask(prompt_) {
+async function ask(prompt_, fast) {
   let link = $("server").value.trim();
   if (!/^https?:/.test(link)) link = "https://" + link;
   const url = link.replace(/\/+(chat\/?)?$/, "") + "/chat";
@@ -214,7 +214,7 @@ async function ask(prompt_) {
   try {
     const r = await fetch(url, { method: "POST", signal: stop.signal,
       headers: { "Content-Type": "application/json", "x-password": $("password").value.trim() },
-      body: JSON.stringify({ messages: [{ role: "user", content: prompt_ }] }) }).catch(e => { throw new Error(stop.signal.aborted ? "server took too long" : "cannot reach " + url); });
+      body: JSON.stringify({ fast, messages: [{ role: "user", content: prompt_ }] }) }).catch(e => { throw new Error(stop.signal.aborted ? "server took too long" : "cannot reach " + url); });
     if (r.status === 401) throw new Error("wrong password");
     if (r.status === 404) throw new Error("wrong link");
     const d = await r.json();
@@ -263,7 +263,32 @@ function score(result) {
   m.runs += runs; m.wkts += out; m.balls++;
   m.history.push(`${type}, ${m.call.shot}, ${out ? "OUT" : runs + " runs"}`);
   m.last = `${info.textContent} · ${out ? "OUT" : runs + (runs === 1 ? " run" : " runs")}`;
-  board(); setTimeout(nextBall, 2200);
+  board(); react(`${type} bowled, batter played ${m.call.shot} after expecting ${m.call.guess}, result: ${out ? result : runs + " runs"}. Details: ${m.last}`).then(() => setTimeout(nextBall, 3500));
+}
+// second call: both players are told what happened and say how they feel
+let talk = null;
+async function react(what) {
+  if (!ai) return;
+  try {
+    const { list } = await Promise.race([
+      ask(`A cricket ball just finished: ${what} Reply with only a JSON array of 2 strings: what the batter feels, then what the bowler feels. First person, natural, under 7 words each.`, true),
+      wait(9000).then(() => { throw new Error("slow"); })
+    ]);
+    talk = list.slice(0, 2).map(t => String(t).slice(0, 50));
+  } catch {} // no reaction this time, the match carries on
+}
+function bubbles() {
+  if (!talk) return;
+  g.font = "700 14px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+  [batter, bowler].forEach((o, i) => {
+    if (!talk[i]) return;
+    const w = Math.min(W - 16, g.measureText(talk[i]).width + 20);
+    const x = Math.max(w / 2 + 8, Math.min(W - w / 2 - 8, W / 2 + (o.x - cam.x) * zoom));
+    let y = Math.max(150, Math.min(H - 90, H / 2 + 30 + (o.y - cam.y) * zoom - 34));
+    if (i && Math.abs(y - Math.max(150, Math.min(H - 90, H / 2 + 30 + (batter.y - cam.y) * zoom - 34))) < 34) y += 36; // keep the two apart
+    g.fillStyle = i ? "#dbe8ff" : "#ffe3d3"; g.fillRect(x - w / 2, y - 15, w, 30);
+    g.fillStyle = "#1d2433"; g.fillText(talk[i], x, y, w - 12);
+  });
 }
 const inningsDone = m => m.balls >= m.overs * 6 || m.wkts >= 10 || (m.inn && m.runs >= m.target);
 function fetchOver() {
@@ -288,7 +313,7 @@ async function nextBall() {
     m.last = "Waiting for the AI…"; board();
     m.queue = await m.next; m.next = null;
   }
-  Object.assign(m, m.queue.shift()); bowl(); board();
+  Object.assign(m, m.queue.shift()); talk = null; bowl(); board();
   // ask for the following over while this one is still being played
   if (!m.queue.length && m.balls + 1 < m.overs * 6) m.next = fetchOver();
 }
@@ -312,6 +337,6 @@ let last = performance.now();
 requestAnimationFrame(function loop(now) {
   const dt = Math.min(.05, (now - last) / 1000); last = now;
   for (let i = 0; i < 4; i++) update(dt / 4);
-  draw(dt); requestAnimationFrame(loop);
+  draw(dt); bubbles(); requestAnimationFrame(loop);
 });
 </script>
