@@ -19,8 +19,13 @@ canvas{display:block}
 #slots{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin:8px 0}
 #slots i{aspect-ratio:1;background:#0004;border-radius:5px;font-style:normal;font-size:16px;display:grid;place-items:center}
 #idea{width:100%;box-sizing:border-box;padding:10px;font-size:16px;border:0;border-radius:8px;margin-top:8px}
+#stats{position:fixed;left:8px;right:8px;top:70px;bottom:8px;overflow:auto;background:#101828f5;color:#fff;padding:12px;border-radius:14px;z-index:5;font:12px/1.5 monospace}
+#stats pre{white-space:pre-wrap;font:inherit}
+#stats button{min-height:40px;padding:8px 14px;margin-right:6px;border:0;border-radius:8px}
 </style>
 <canvas id="c"></canvas>
+<button class="cfg" id="chart" style="right:172px">📊</button>
+<div id="stats" hidden><button id="statsShut">Close</button><button id="statsCopy">Copy</button><pre id="statsText"></pre></div>
 <button id="plus" aria-label="Open inventory">+</button>
 <div id="sheet" hidden>
   <b id="bagTitle"></b>
@@ -274,7 +279,7 @@ function updateWorld(dt) {
       feedback(t, -8, "a zombie hit you");
       // interrupt the current plan so the AI can react now
       const now = performance.now();
-      if (now - t.lastHit > 5000) { t.fightStart = now; say(t, "Ouch! Zombie!", 2); }
+      if (now - t.lastHit > 5000) { t.fightStart = now; stat.alertAt ||= now; say(t, "Ouch! Zombie!", 2); }
       t.lastHit = now;
       // reflex: react this instant, without waiting for the server
       if (t.ai && !["attack", "flee"].includes(t.job?.kind)) {
@@ -421,9 +426,54 @@ function detect(ch) {
   ch.seen = new Set(list.map(v => v.ref));
   // something useful or dangerous came into view: ask the AI now (max once per 4s)
   if (fresh.some(v => ["zombie", "wood", "stone", "apple"].includes(v.what)) && now - (ch.alerted || 0) > 4000) {
-    ch.alerted = now; ch.urgent = true;
+    ch.alerted = now; stat.alertAt ||= now; ch.urgent = true;
   }
 }
+
+// ---------- timing and key statistics ----------
+const stat = { calls: 0, ok: 0, errors: 0, rt: [], server: [], net: [], swap: [], gap: [], react: [], idle: 0, start: 0, first: 0, lastReply: 0, lastSent: 0, alertAt: 0, keys: {}, log: [] };
+const secs = ms => (ms / 1000).toFixed(2) + "s";
+const avg = l => l.length ? secs(l.reduce((a, b) => a + b, 0) / l.length) : "-";
+const line = l => l.length ? "last " + secs(l.at(-1)) + " | avg " + avg(l) + " | max " + secs(Math.max(...l)) : "-";
+function track(sent, data, error) {
+  const now = performance.now(), rt = now - sent, tries = data?.tries || [];
+  stat.lastSent = sent; stat.calls++;
+  if (error) stat.errors++;
+  else {
+    stat.ok++; stat.rt.push(rt);
+    if (!stat.start) stat.start = now - stat.first;
+    if (stat.lastReply) stat.gap.push(now - stat.lastReply);
+    stat.lastReply = now;
+    if (stat.alertAt && sent >= stat.alertAt) { stat.react.push(now - stat.alertAt); stat.alertAt = 0; }
+    if (data.ms != null) { stat.server.push(data.ms); stat.net.push(Math.max(0, rt - data.ms)); }
+    const win = tries.find(t => t.result === "ok");
+    if (win) stat.swap.push(Math.max(0, data.ms - win.ms));
+  }
+  for (const t of tries) {
+    const k = stat.keys[t.name] ||= { ok: 0, fail: 0, rest: 0, ms: [], last: "" };
+    k.last = t.result;
+    if (t.result === "resting") k.rest++;
+    else if (t.result === "ok") { k.ok++; k.ms.push(t.ms); }
+    else k.fail++;
+  }
+  stat.log.unshift(new Date().toLocaleTimeString() + " " + secs(rt) + " " + (error ? "FAIL " + String(error).slice(0, 60) : data.provider) +
+    (tries.length > 1 ? "\n   " + tries.map(t => t.name + " " + t.result + " " + secs(t.ms)).join(" > ") : ""));
+  stat.log.length = Math.min(stat.log.length, 15);
+}
+function statsReport() {
+  return "Calls " + stat.calls + " | ok " + stat.ok + " | failed " + stat.errors +
+    "\nStart (first reply): " + (stat.start ? secs(stat.start) : "-") +
+    "\nReply time: " + line(stat.rt) +
+    "\n  on server: " + line(stat.server) +
+    "\n  network:   " + line(stat.net) +
+    "\nLost switching keys: " + line(stat.swap) +
+    "\nReply to next reply: " + line(stat.gap) +
+    "\nReaction (see thing to AI answer): " + line(stat.react) +
+    "\nStood waiting, total: " + secs(stat.idle * 1000) +
+    "\n\nKEYS\n" + (Object.entries(stat.keys).map(([n, k]) => n + ": ok " + k.ok + ", fail " + k.fail + ", skipped " + k.rest + ", avg " + avg(k.ms) + ", last " + k.last).join("\n") || "no data (needs the new server.js)") +
+    "\n\nLAST CALLS\n" + stat.log.join("\n");
+}
+setInterval(() => { if (!el("stats").hidden) el("statsText").textContent = statsReport(); }, 500);
 
 function startJob(ch, text) {
   if (TASK.test(text)) return doTask(ch, text);
@@ -573,6 +623,7 @@ async function think(ch) {
     "\nRecent events:\n" + (worldLog.slice(-8).join("\n") || "none") +
     (message ? "\nA human player says to you: " + message : "");
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 30000), sent = performance.now();
+  stat.first ||= sent;
   try {
     const res = await fetch(ch.url.trim().replace(/\/(chat)?$/, "") + "/chat", {
       method: "POST", signal: stop.signal,
@@ -580,6 +631,7 @@ async function think(ch) {
       body: JSON.stringify({ fast: true, messages: [{ role: "system", content: rules }, { role: "user", content: state }] }),
     });
     const data = await res.json();
+    track(sent, data, res.ok ? null : data.error || res.status);
     if (!res.ok) throw Object.assign(new Error(data.error || "Server error " + res.status), { fatal: res.status === 401 || res.status === 403 });
     ch.fails = 0;
     const found = data.reply.replace(/<think>[\s\S]*?<\/think>/g, "").match(/\{[^{}]*\}/);
@@ -593,6 +645,7 @@ async function think(ch) {
       ch.queue = [].concat(answer.commands || answer.command || []).map(x => String(x).toLowerCase().trim()).filter(x => known.includes(x)).slice(0, 5);
     }
   } catch (e) {
+    if (stat.lastSent !== sent) track(sent, null, e.message || e.name);
     if (e.fatal) { setAI(ch, false); say(ch, e.message, 8); }
     else {
       // stay on: wait 3s, 6s, 12s... up to 30s, then ask the server again
@@ -633,6 +686,9 @@ el("give").onclick = () => {
 };
 el("send").onclick = () => suggest(el("idea").value);
 for (const b of document.querySelectorAll("[data-idea]")) b.onclick = () => suggest(b.dataset.idea);
+el("chart").onclick = () => { el("statsText").textContent = statsReport(); el("stats").hidden = false; };
+el("statsShut").onclick = () => el("stats").hidden = true;
+el("statsCopy").onclick = () => navigator.clipboard?.writeText(statsReport());
 el("cfg1").onclick = () => openSetup(chars[0]);
 el("close").onclick = () => el("setup").hidden = true;
 el("start").onclick = () => {
@@ -811,7 +867,10 @@ let last = performance.now();
 requestAnimationFrame(function loop(now) {
   const dt = Math.min(.05, (now - last) / 1000); last = now;
   updateWorld(dt);
-  for (const ch of chars) { update(ch, dt); detect(ch); }
+  for (const ch of chars) {
+    update(ch, dt); detect(ch);
+    if (ch.ai && ch.busy && !ch.dead && !ch.job && !ch.queue.length) stat.idle += dt;
+  }
   draw();
   updateMemPanel();
   updateSheet();
