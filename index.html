@@ -118,7 +118,7 @@ function makeChar(id, startX, startY, skin, name) {
     health: 100, food: 100, running: false,
     wanderTarget: null, job: null, ai: false, busy: false, calls: 0, nextAsk: 0,
     heard: "", bubble: "", bubbleUntil: 0, url: "", pass: "", provider: "", skin,
-    punchUntil: 0, dead: false, score: 0, lessons: [], urgent: false, queue: [], holdUntil: 0, ms: 0, seen: new Set(), lookedAt: 0, inv: { wood: 0, stone: 0, axe: 0, pickaxe: 0, sword: 0, fish: 0, seed: 0 }, bag: 0, mem: { notes: [], lessons: [], deaths: 0, kills: 0, best: 0, score: 0 }, born: 0, diedAt: 0, lastHit: -1e9, fightStart: -1e9,
+    punchUntil: 0, dead: false, score: 0, lessons: [], urgent: false, queue: [], holdUntil: 0, ms: 0, fails: 0, seen: new Set(), lookedAt: 0, inv: { wood: 0, stone: 0, axe: 0, pickaxe: 0, sword: 0, fish: 0, seed: 0 }, bag: 0, mem: { notes: [], lessons: [], deaths: 0, kills: 0, best: 0, score: 0 }, born: 0, diedAt: 0, lastHit: -1e9, fightStart: -1e9,
   };
   try { ch.url = localStorage.getItem("server" + id) || ""; ch.pass = localStorage.getItem("pass" + id) || ""; } catch {}
   return ch;
@@ -553,8 +553,8 @@ setInterval(() => {
 async function think(ch) {
   if (ch.dead) return;
   if (!ch.ai || ch.busy || (ch.job?.kind === "sleep" && !ch.urgent) || (ch.queue.length > 2 && !ch.urgent) || performance.now() < ch.nextAsk) return;
+  let wait = 0;
   ch.busy = true; ch.calls++; ch.urgent = false;
-  if (ch.calls >= 300) { setAI(ch, false); ch.busy = false; return say(ch, "I need a rest"); }
   const message = ch.heard; ch.heard = "";
   const rules = 'You are a lone human-like character in a 2D survival game. Survive as long as possible and get the highest score. ' +
     'Reply ONLY with JSON: {"say":"a short thought, under 12 words, or empty","commands":["next 5 commands, in order"],"remember":"one useful lesson for your future lives, or empty"}. ' +
@@ -580,7 +580,8 @@ async function think(ch) {
       body: JSON.stringify({ fast: true, messages: [{ role: "system", content: rules }, { role: "user", content: state }] }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
+    if (!res.ok) throw Object.assign(new Error(data.error || "Server error " + res.status), { fatal: res.status === 401 || res.status === 403 });
+    ch.fails = 0;
     const found = data.reply.replace(/<think>[\s\S]*?<\/think>/g, "").match(/\{[^{}]*\}/);
     const answer = JSON.parse(found[0]);
     if (ch.ai && sent >= ch.fightStart) {
@@ -592,11 +593,16 @@ async function think(ch) {
       ch.queue = [].concat(answer.commands || answer.command || []).map(x => String(x).toLowerCase().trim()).filter(x => known.includes(x)).slice(0, 5);
     }
   } catch (e) {
-    if (e.name === "AbortError" || e instanceof TypeError || e instanceof SyntaxError) say(ch, "Bad reply, retrying");
-    else { setAI(ch, false); say(ch, e.message || "AI error", 8); }
+    if (e.fatal) { setAI(ch, false); say(ch, e.message, 8); }
+    else {
+      // stay on: wait 3s, 6s, 12s... up to 30s, then ask the server again
+      ch.fails++; ch.calls--; wait = Math.min(30000, 3000 * 2 ** (ch.fails - 1));
+      say(ch, "Retrying in " + wait / 1000 + "s", 3);
+      logEvent("API error: " + String(e.message).slice(0, 80));
+    }
   }
   clearTimeout(timer);
-  ch.busy = false; ch.nextAsk = performance.now() + (ch.urgent ? 300 : 1000);
+  ch.busy = false; ch.nextAsk = performance.now() + (wait || (ch.urgent ? 300 : 1000));
 }
 setInterval(() => chars.forEach(think), 600);
 
